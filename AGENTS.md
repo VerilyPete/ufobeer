@@ -57,7 +57,7 @@ to clients that send `X-Enrichment-Sources: exa`; others get `null`. Once an
 rollback floor in `plans/abv-untappd-fallback.md`). The native BeerSelector app is the only application client, and monitoring uses `/health`.
 
 ### Public (API key required)
-- `GET /beers?store_id=<id>` - Fetch beers with enrichment data
+- `GET /beers?sid=<id>` - Fetch beers with enrichment data, for an enabled store (see Stores)
 - `POST /beers/batch` - Batch lookup enrichment for multiple beers
 - `POST /beers/sync` - Full sync from Flying Saucer API
 - `GET /health` - Health check with quota status
@@ -177,7 +177,7 @@ DAILY_ENRICHMENT_LIMIT  # Perplexity calls/day (500)
 MONTHLY_ENRICHMENT_LIMIT # Perplexity calls/month (2000)
 ENRICHMENT_ENABLED      # Toggle enrichment (true)
 USAGE_ENABLED           # POST /usage ingests only when exactly "true" (true)
-ABV_FALLBACK_ENABLED    # Exa Untappd fallback runs only when exactly "true" (false)
+ABV_FALLBACK_ENABLED    # Exa Untappd fallback runs only when exactly "true" (true)
 EXA_DAILY_LIMIT         # Exa fallback calls/day (50)
 ```
 
@@ -212,6 +212,16 @@ wrangler secret put USAGE_REPORT_TOKEN  # Bearer token for GET /reports/usage (G
   (`releaseStaleReplayClaims`). Replay never re-opens a beer that already has
   an ABV or is skipped; those entries are reported in `skipped_resolved`
 - Prevents message loss while enabling debugging
+
+### Stores
+`ENABLED_STORE_IDS` in `src/config.ts` is the only store allowlist: the router
+rejects any other `sid` with 400, and the cron refreshes each listed store.
+Enabled today: Sugar Land (`13879`) and Charlotte (`13888`). Stores share
+`enriched_beers` rows by beer ID, so the same ID with a different description or
+brewer at two stores would overwrite each other; only `store_taplist_cache` is
+per store. To enable another: add its ID, check the skip rules against its live
+list, and compare the IDs it shares with the enabled stores first
+(`plans/charlotte-store.md` has the rollout checks).
 
 ### ABV Enrichment Pipeline
 1. Beer imported via `/beers/sync` or discovered via `/beers`

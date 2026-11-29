@@ -161,3 +161,15 @@ Consider adding a maximum stale age (e.g., 24 hours) to the stale fallback in
 age. With the hourly cron, worst-case staleness under normal conditions is ~1
 hour, so a 24-hour max would be a safety net for prolonged FS outages.
 
+---
+
+## 5. `Hummingbird Water` is enriched as a beer
+
+**Status**: Open (found 2026-11-29 while enabling Charlotte)
+
+ID `7234111`, on both the Sugar Land and Charlotte lists with a blank brewer,
+is stored as `enriched`, 5%, source `perplexity`. It is a house mixed drink;
+Sugar Land's other spelling, `Hummingbird H20`, is on the exact-match
+blocklist. A blocklist entry alone will not fix it: a sighting marks a row
+`skipped` only while it has no ABV (`src/db/seenBeers.ts`, `planSeen`). It
+needs the rule plus a one-off correction of the stored row.
