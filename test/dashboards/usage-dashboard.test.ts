@@ -111,7 +111,7 @@ type AlertModel = {
   conditions?: { evaluator: { type: string; params: number[] } }[];
 };
 type AlertQuery = { refId: string; datasourceUid: string; relativeTimeRange?: { from: number; to: number }; model: AlertModel };
-type AlertRule = { uid: string; title: string; condition: string; noDataState: string; execErrState: string; data: AlertQuery[]; notification_settings: { receiver: string } };
+type AlertRule = { uid: string; title: string; condition: string; for: string; noDataState: string; execErrState: string; data: AlertQuery[]; notification_settings: { receiver: string } };
 
 describe('dashboards/usage-alerts.json', () => {
   const rules: readonly AlertRule[] = alerts.rules;
@@ -137,6 +137,7 @@ describe('dashboards/usage-alerts.json', () => {
       const reduce = rule.data.find((step) => step.model.type === 'reduce');
       const threshold = rule.data.find((step) => step.refId === rule.condition);
       return {
+        serverSide: reduce?.datasourceUid === '__expr__' && threshold?.datasourceUid === '__expr__',
         reduces: reduce?.model.expression === queryOf(rule)?.refId,
         tests: threshold?.model.expression === reduce?.refId,
         type: threshold?.model.type,
@@ -145,7 +146,7 @@ describe('dashboards/usage-alerts.json', () => {
     });
 
     const firesWhen = (type: string, cutoff: number) => ({
-      reduces: true, tests: true, type: 'threshold', conditions: [{ evaluator: { type, params: [cutoff] } }],
+      serverSide: true, reduces: true, tests: true, type: 'threshold', conditions: [{ evaluator: { type, params: [cutoff] } }],
     });
     expect(thresholds).toEqual([
       firesWhen('lt', 1), firesWhen('gt', 0), firesWhen('gt', 0), firesWhen('gt', 0), firesWhen('gt', 0),
@@ -170,8 +171,9 @@ describe('dashboards/usage-alerts.json', () => {
     expect(USAGE_REPORT_FIELDS.daily).toEqual(expect.arrayContaining(columns));
   });
 
-  it.each(rules)('$title alerts on query errors and notifies the usage contact point', (rule) => {
+  it.each(rules)('$title alerts on query errors with no pending period and notifies the usage contact point', (rule) => {
     expect(rule.execErrState).toBe('Alerting');
+    expect(rule.for).toBe('0s');
     expect(rule.notification_settings.receiver).toBe('BeerSelector usage email');
   });
 
