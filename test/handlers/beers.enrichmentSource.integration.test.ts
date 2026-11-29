@@ -329,6 +329,33 @@ describe('GET /beers store ID checks', () => {
     });
   });
 
+  it('serves the Charlotte taplist from its own upstream list', async () => {
+    stubUpstream('taplist');
+    const response = await invoke(new IncomingRequest('https://api.ufobeer.test/beers?sid=13888', { headers: { 'X-API-Key': API_KEY } }));
+    const upstreamUrls = vi.mocked(globalThis.fetch).mock.calls.map(([input]) => new URL(input instanceof Request ? input.url : String(input)).search);
+    vi.restoreAllMocks();
+    const body = await response.json<{ storeId: string }>();
+
+    expect({ status: response.status, storeId: body.storeId, upstreamUrls }).toEqual({
+      status: 200,
+      storeId: '13888',
+      upstreamUrls: ['?sid=13888'],
+    });
+  });
+
+  it('rejects a real store that has not been enabled without fetching upstream', async () => {
+    stubUpstream('taplist');
+    const response = await invoke(new IncomingRequest('https://api.ufobeer.test/beers?sid=13877', { headers: { 'X-API-Key': API_KEY } }));
+    const upstreamCalls = vi.mocked(globalThis.fetch).mock.calls.length;
+    vi.restoreAllMocks();
+
+    expect({ status: response.status, body: await response.json(), upstreamCalls }).toEqual({
+      status: 400,
+      body: { error: 'Invalid store ID', requestId: response.headers.get('X-Request-ID') },
+      upstreamCalls: 0,
+    });
+  });
+
   it('has the handler itself reject a malformed store ID without fetching upstream', async () => {
     stubUpstream('taplist');
     const reqCtx: RequestContext = {

@@ -1,6 +1,6 @@
 # ABV lookup: Untappd fallback via Exa, and a wider enrichment skip list
 
-Status: implemented 2026-11-10 as stacked PRs #68 (slice 1), #69 (slice 3), #70 (slice 2) and #71 (slice 4); not yet deployed. Plan reviewed with Codex over 9 fresh-session rounds; each slice was then review/fix-looped with Codex until only nits remained.
+Status: implemented 2026-11-10 as stacked PRs #68 (slice 1), #69 (slice 3), #70 (slice 2) and #71 (slice 4); deployed, and switched on 2026-11-29 with the Charlotte store (`plans/charlotte-store.md`, step 2): `EXA_API_KEY` set and `ABV_FALLBACK_ENABLED` `"true"`. The rollback floor below applies from the first `exa` row. Plan reviewed with Codex over 9 fresh-session rounds; each slice was then review/fix-looped with Codex until only nits remained.
 
 ## Why
 

@@ -5,7 +5,7 @@
 All endpoints require `X-API-Key` header. Admin endpoints require the admin API key.
 
 ```bash
-curl -H "X-API-Key: your-api-key" https://api.ufobeer.app/beers?store_id=1
+curl -H "X-API-Key: $API_KEY" "https://api.ufobeer.app/beers?sid=13879"
 ```
 
 ### Enrichment source negotiation (`X-Enrichment-Sources`)
@@ -33,7 +33,9 @@ source such as `exa` is sent only to a client that lists it, for example
 Fetch beers from Flying Saucer with enrichment data.
 
 **Query Parameters:**
-- `store_id` (required) - Flying Saucer location ID
+- `sid` (required) - Flying Saucer store ID. Must be an enabled store
+  (`ENABLED_STORE_IDS` in `src/config.ts`: `13879` Sugar Land, `13888`
+  Charlotte); anything else returns 400 `Invalid store ID`.
 
 **Response:**
 ```json
@@ -43,14 +45,17 @@ Fetch beers from Flying Saucer with enrichment data.
       "id": "12345",
       "brew_name": "Hazy IPA",
       "brewer": "Local Brewery",
-      "abv": 6.5,
-      "confidence": 0.9,
+      "brew_description": "A juicy, hazy IPA with notes of citrus...",
+      "enriched_abv": 6.5,
+      "enrichment_confidence": 0.9,
       "enrichment_source": "description",
-      "brew_description_cleaned": "A juicy, hazy IPA with notes of citrus..."
+      "is_description_cleaned": true
     }
   ],
-  "store_id": "1",
-  "count": 42
+  "storeId": "13879",
+  "requestId": "…",
+  "source": "live",
+  "cached_at": "2026-11-29T20:00:00.000Z"
 }
 ```
 

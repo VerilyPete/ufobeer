@@ -234,12 +234,7 @@ describe('handleScheduledEnrichment', () => {
 
     await handleScheduledEnrichment(env, createMockCtx());
 
-    expect(refreshTaplistForStore).toHaveBeenCalledWith(
-      env,
-      expect.any(Object),
-      '13879',
-      expect.any(String),
-    );
+    expect(vi.mocked(refreshTaplistForStore).mock.calls.map(([, , storeId]) => storeId)).toEqual(['13879', '13888']);
   });
 
   it('continues enrichment sweep even when taplist refresh fails', async () => {
