@@ -196,9 +196,8 @@ Manual setup, recorded in `.claude/api-endpoints.md`:
 4. Alerts (Grafana free alerting, which needs Infinity's backend parser):
    - **No reports:** the last two complete UTC days both have `posts = 0`
      (a single empty day is normal at beta volume: the earlier one-day rule
-     fired on 2026-11-19 for a healthy system, and stays live in Grafana
-     until `dashboards/usage-alerts.json` is re-applied). Evaluated hourly. Missing data and query errors alert
-     too.
+     fired on 2026-11-19 for a healthy system; the two-day rule went live
+     2026-11-28). Evaluated hourly. Missing data and query errors alert too.
    - **Drops:** any `dropped_*` (including `dropped_events`) above zero on the
      last complete UTC day.
 

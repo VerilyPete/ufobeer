@@ -186,12 +186,16 @@ The token is in the macOS login Keychain on Pete's Mac:
    series, which Grafana alerting can't tell apart. Rules notify contact
    point **BeerSelector usage email**. On this plan an email contact point
    only accepts addresses of org members.
-   To apply the file, replace `${DS_UFOBEER}` with the data source UID and
+   To apply the file, use a Grafana service-account token (Editor role,
+   in the Keychain: `security find-generic-password -s ufobeer-grafana-token -w`),
+   replace `${DS_UFOBEER}` with the data source UID (`bg3xurzq82waod`) and
    `PUT /api/v1/provisioning/folder/beerselector/rule-groups/beerselector-usage`
    with header `X-Disable-Provenance: true` (keeps the rules editable in the
    UI), adding `folderUID` and `ruleGroup` to each rule. Test a rule with
    `POST /api/v1/eval` and its `data`: set up 2026-11-11, each rule was
    normal (or no data) as saved and firing with its threshold tripped.
+   Re-applied 2026-11-28 for the two-day no-reports rule (#102); evaluated
+   normal (`posts` 12 and 4 on 2026-11-26 and 27).
 
 ### POST /usage
 
