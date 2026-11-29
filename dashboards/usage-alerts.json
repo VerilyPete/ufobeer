@@ -15,7 +15,7 @@
         "area": "usage-telemetry"
       },
       "annotations": {
-        "summary": "No usage reports were stored on either of the last two complete UTC days.",
+        "summary": "No usage reports for two UTC days, or Grafana could not read the counts.",
         "description": "GET /reports/usage returned posts = 0 for both of the last two complete UTC days, no rows, or failed. One empty day is normal at beta volume and does not alert. Check USAGE_ENABLED, the Worker deploy, the error-alerts tail worker, and whether a BeerSelector build stopped sending. A query error usually means the Grafana data source headers or the report token changed."
       },
       "notification_settings": {

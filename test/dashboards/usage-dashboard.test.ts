@@ -107,6 +107,8 @@ type AlertModel = {
   url_options?: { method: string; params: Param[] };
   columns?: Column[];
   reducer?: string;
+  expression?: string;
+  conditions?: { evaluator: { type: string; params: number[] } }[];
 };
 type AlertQuery = { refId: string; datasourceUid: string; relativeTimeRange?: { from: number; to: number }; model: AlertModel };
 type AlertRule = { uid: string; title: string; condition: string; noDataState: string; execErrState: string; data: AlertQuery[]; notification_settings: { receiver: string } };
@@ -128,6 +130,26 @@ describe('dashboards/usage-alerts.json', () => {
     const reducers = rules.map((rule) => rule.data.find((step) => step.model.type === 'reduce')?.model.reducer);
 
     expect(reducers).toEqual(['max', 'last', 'last', 'last', 'last']);
+  });
+
+  it('fires below one post for no reports, and above zero for a drop, on the reduced value', () => {
+    const thresholds = rules.map((rule) => {
+      const reduce = rule.data.find((step) => step.model.type === 'reduce');
+      const threshold = rule.data.find((step) => step.refId === rule.condition);
+      return {
+        reduces: reduce?.model.expression === queryOf(rule)?.refId,
+        tests: threshold?.model.expression === reduce?.refId,
+        type: threshold?.model.type,
+        conditions: threshold?.model.conditions,
+      };
+    });
+
+    const firesWhen = (type: string, cutoff: number) => ({
+      reduces: true, tests: true, type: 'threshold', conditions: [{ evaluator: { type, params: [cutoff] } }],
+    });
+    expect(thresholds).toEqual([
+      firesWhen('lt', 1), firesWhen('gt', 0), firesWhen('gt', 0), firesWhen('gt', 0), firesWhen('gt', 0),
+    ]);
   });
 
   it.each(rules)('$title asks for the last two complete UTC days through the backend parser', (rule) => {
