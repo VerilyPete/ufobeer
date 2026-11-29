@@ -106,6 +106,7 @@ type AlertModel = {
   root_selector?: string;
   url_options?: { method: string; params: Param[] };
   columns?: Column[];
+  reducer?: string;
 };
 type AlertQuery = { refId: string; datasourceUid: string; relativeTimeRange?: { from: number; to: number }; model: AlertModel };
 type AlertRule = { uid: string; title: string; condition: string; noDataState: string; execErrState: string; data: AlertQuery[]; notification_settings: { receiver: string } };
@@ -123,7 +124,13 @@ describe('dashboards/usage-alerts.json', () => {
     ]);
   });
 
-  it.each(rules)('$title asks for the last complete UTC day through the backend parser', (rule) => {
+  it('needs two consecutive days without a report, but only the last day for a drop', () => {
+    const reducers = rules.map((rule) => rule.data.find((step) => step.model.type === 'reduce')?.model.reducer);
+
+    expect(reducers).toEqual(['max', 'last', 'last', 'last', 'last']);
+  });
+
+  it.each(rules)('$title asks for the last two complete UTC days through the backend parser', (rule) => {
     const query = queryOf(rule);
 
     expect(query?.datasourceUid).toBe('${DS_UFOBEER}');

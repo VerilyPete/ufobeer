@@ -194,8 +194,10 @@ Manual setup, recorded in `.claude/api-endpoints.md`:
    per day, adoption table, app version and AI status breakdowns, ingest and
    drops.
 4. Alerts (Grafana free alerting, which needs Infinity's backend parser):
-   - **No reports:** the last complete UTC day has `posts = 0`. Evaluated
-     after 01:00 UTC. Missing data and query errors alert too.
+   - **No reports:** the last two complete UTC days both have `posts = 0`
+     (changed from one day on 2026-11-19: a single empty day is normal at
+     beta volume). Evaluated after 01:00 UTC. Missing data and query errors
+     alert too.
    - **Drops:** any `dropped_*` (including `dropped_events`) above zero on the
      last complete UTC day.
 

@@ -4,7 +4,7 @@
   "rules": [
     {
       "uid": "beerselector-no-reports",
-      "title": "BeerSelector usage: no reports yesterday",
+      "title": "BeerSelector usage: no reports for two days",
       "condition": "C",
       "for": "0s",
       "noDataState": "Alerting",
@@ -15,8 +15,8 @@
         "area": "usage-telemetry"
       },
       "annotations": {
-        "summary": "No usage reports were stored yesterday (UTC).",
-        "description": "GET /reports/usage returned posts = 0, no row, or failed for the last complete UTC day. Check USAGE_ENABLED, the Worker deploy, the error-alerts tail worker, and whether a BeerSelector build stopped sending. A query error usually means the Grafana data source headers or the report token changed."
+        "summary": "No usage reports were stored on either of the last two complete UTC days.",
+        "description": "GET /reports/usage returned posts = 0 for both of the last two complete UTC days, no rows, or failed. One empty day is normal at beta volume and does not alert. Check USAGE_ENABLED, the Worker deploy, the error-alerts tail worker, and whether a BeerSelector build stopped sending. A query error usually means the Grafana data source headers or the report token changed."
       },
       "notification_settings": {
         "receiver": "BeerSelector usage email"
@@ -76,7 +76,7 @@
             "refId": "B",
             "type": "reduce",
             "expression": "A",
-            "reducer": "last",
+            "reducer": "max",
             "settings": {
               "mode": "dropNN"
             }
