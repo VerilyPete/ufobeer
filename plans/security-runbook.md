@@ -50,6 +50,19 @@ key); these edge rules are the backstop and cover anything the worker misses.
       `(http.host eq "api.ufobeer.app" and starts_with(http.request.uri.path, "/beers") and not any(http.request.headers["x-api-key"][*] != ""))` → Block.
       **Deployed & verified 2026-08-28** — keyless `/beers` → 403 at edge;
       with key → worker's JSON 401.
+- [x] **Custom WAF rule: path allowlist** (uses a 2nd of the 5): block
+      every `api.ufobeer.app` path the worker doesn't serve, so scanner
+      probes (`/.env`, `/.git/config`, `/`, …) never run the worker or write
+      the pre-auth and audit rows to D1. A week of logs before it
+      (2026-11-21 to 28) showed probes for about 25 paths each week:
+      `(http.host eq "api.ufobeer.app" and not (http.request.uri.path in {"/beers" "/beers/batch" "/beers/sync" "/health" "/livez" "/usage" "/reports/usage"} or starts_with(http.request.uri.path, "/admin/")))` → Block.
+      Paths match exactly, so `/health/` is blocked too (the worker doesn't
+      serve it either). **A new route is blocked at the edge until it is
+      added here and to the rule.**
+      **Deployed & verified 2026-11-28**: `/.env`, `/`, `/.git/config`,
+      `/health/` → 403 at edge; `/health`, `/livez` → 200; `/beers`,
+      `/beers/batch`, `/beers/sync`, `/usage`, `/reports/usage`, `/admin/dlq`
+      with a bad key → worker's JSON 401.
 - [ ] **Bot Fight Mode — deliberately left OFF.** On the free tier it is
       zone-wide with no path exclusions, and it challenges "definitely
       automated" traffic — i.e., every API client (the app, curl, monitors).
