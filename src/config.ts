@@ -14,15 +14,16 @@
 
 /**
  * Enabled Flying Saucer store IDs
- * Starting with Sugar Land only - add more locations as needed
+ * Stores share enriched_beers rows by beer ID. Before enabling another,
+ * check the skip rules below against that store's live list.
  */
 export const ENABLED_STORE_IDS = new Set([
   '13879',    // Sugar Land
+  '13888',    // Charlotte
 ]);
 
 // Future locations (uncomment when ready to expand):
 // '13885',    // Little Rock
-// '13888',    // Charlotte
 // '13877',    // Raleigh
 // '13883',    // Cordova
 // '13881',    // Memphis
