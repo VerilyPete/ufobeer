@@ -5,7 +5,7 @@
 All endpoints require `X-API-Key` header. Admin endpoints require the admin API key.
 
 ```bash
-curl -H "X-API-Key: your-api-key" https://api.ufobeer.app/beers?sid=13879
+curl -H "X-API-Key: $API_KEY" "https://api.ufobeer.app/beers?sid=13879"
 ```
 
 ### Enrichment source negotiation (`X-Enrichment-Sources`)
