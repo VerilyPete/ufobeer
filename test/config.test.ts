@@ -24,6 +24,10 @@ describe('shouldSkipEnrichment', () => {
     expect(shouldSkipEnrichment({ brewName: 'Michelada' })).toBe(true);
   });
 
+  it('skips "Hummingbird Water", a mixed drink listed with a blank brewer', () => {
+    expect(shouldSkipEnrichment({ brewName: 'Hummingbird Water', brewer: '' })).toBe(true);
+  });
+
   it('returns true for exact blocklist match "Build Your Flight"', () => {
     expect(shouldSkipEnrichment({ brewName: 'Build Your Flight' })).toBe(true);
   });
