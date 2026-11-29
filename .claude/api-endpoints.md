@@ -177,9 +177,11 @@ The token is in the macOS login Keychain on Pete's Mac:
    `audit_log`).
 5. Alerts: `dashboards/usage-alerts.json` is the rule group
    `beerselector-usage` (folder `BeerSelector`, evaluated hourly), with five
-   rules on the last complete UTC day: no reports (`posts` below 1; no data
-   or a query error also alerts), and one rule per drop counter (above 0; no
-   data is OK, because counters are `null` before 2026-11-12). One rule per
+   rules. Each query returns the last two complete UTC days. No reports
+   fires when `posts` is below 1 on both (reducer `max`; one empty day is
+   normal at beta volume; no data or a query error also alerts). Each drop
+   counter has its own rule on the last complete day (reducer `last`, above
+   0; no data is OK, because counters are `null` before 2026-11-12). One rule per
    counter because Infinity returns a wide frame's numbers as unlabeled
    series, which Grafana alerting can't tell apart. Rules notify contact
    point **BeerSelector usage email**. On this plan an email contact point

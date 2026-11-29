@@ -106,9 +106,12 @@ type AlertModel = {
   root_selector?: string;
   url_options?: { method: string; params: Param[] };
   columns?: Column[];
+  reducer?: string;
+  expression?: string;
+  conditions?: { evaluator: { type: string; params: number[] } }[];
 };
 type AlertQuery = { refId: string; datasourceUid: string; relativeTimeRange?: { from: number; to: number }; model: AlertModel };
-type AlertRule = { uid: string; title: string; condition: string; noDataState: string; execErrState: string; data: AlertQuery[]; notification_settings: { receiver: string } };
+type AlertRule = { uid: string; title: string; condition: string; for: string; noDataState: string; execErrState: string; data: AlertQuery[]; notification_settings: { receiver: string } };
 
 describe('dashboards/usage-alerts.json', () => {
   const rules: readonly AlertRule[] = alerts.rules;
@@ -123,7 +126,34 @@ describe('dashboards/usage-alerts.json', () => {
     ]);
   });
 
-  it.each(rules)('$title asks for the last complete UTC day through the backend parser', (rule) => {
+  it('needs two consecutive days without a report, but only the last day for a drop', () => {
+    const reducers = rules.map((rule) => rule.data.find((step) => step.model.type === 'reduce')?.model.reducer);
+
+    expect(reducers).toEqual(['max', 'last', 'last', 'last', 'last']);
+  });
+
+  it('fires below one post for no reports, and above zero for a drop, on the reduced value', () => {
+    const thresholds = rules.map((rule) => {
+      const reduce = rule.data.find((step) => step.model.type === 'reduce');
+      const threshold = rule.data.find((step) => step.refId === rule.condition);
+      return {
+        serverSide: reduce?.datasourceUid === '__expr__' && threshold?.datasourceUid === '__expr__',
+        reduces: reduce?.model.expression === queryOf(rule)?.refId,
+        tests: threshold?.model.expression === reduce?.refId,
+        type: threshold?.model.type,
+        conditions: threshold?.model.conditions,
+      };
+    });
+
+    const firesWhen = (type: string, cutoff: number) => ({
+      serverSide: true, reduces: true, tests: true, type: 'threshold', conditions: [{ evaluator: { type, params: [cutoff] } }],
+    });
+    expect(thresholds).toEqual([
+      firesWhen('lt', 1), firesWhen('gt', 0), firesWhen('gt', 0), firesWhen('gt', 0), firesWhen('gt', 0),
+    ]);
+  });
+
+  it.each(rules)('$title asks for the last two complete UTC days through the backend parser', (rule) => {
     const query = queryOf(rule);
 
     expect(query?.datasourceUid).toBe('${DS_UFOBEER}');
@@ -141,8 +171,9 @@ describe('dashboards/usage-alerts.json', () => {
     expect(USAGE_REPORT_FIELDS.daily).toEqual(expect.arrayContaining(columns));
   });
 
-  it.each(rules)('$title alerts on query errors and notifies the usage contact point', (rule) => {
+  it.each(rules)('$title alerts on query errors with no pending period and notifies the usage contact point', (rule) => {
     expect(rule.execErrState).toBe('Alerting');
+    expect(rule.for).toBe('0s');
     expect(rule.notification_settings.receiver).toBe('BeerSelector usage email');
   });
 
