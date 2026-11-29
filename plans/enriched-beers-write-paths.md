@@ -431,6 +431,12 @@ case added to the Golden Taproom harness.
 
 ### Slice 5 (optional): throttle `last_seen_at`
 
+**Measured, not shipped (2026-11-28).** Workers logs for 2026-11-21 to 28
+showed `throttle_eligible` at 0, against the 5,000-a-day bar; only about
+290 rows a day were read at all. #83 is closed with its branch kept;
+reopen it if sighting traffic grows. The `seen_beers.recorded` log stays
+as the measurement.
+
 1. Measure for a week: `recordSeenBeers` logs counts of `written`,
    `unchanged`, throttle-eligible beers, cleanup marks written and rows read.
    Ship only if net avoidable writes exceed 5,000 a day.

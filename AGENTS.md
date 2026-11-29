@@ -392,6 +392,8 @@ repository's `Golden Taproom Contract` workflow to pass.
 2. Add route in `src/index.ts`
 3. Add analytics tracking if needed
 4. Add tests in `test/handlers/`
+5. Add the path to the Cloudflare WAF path allowlist (`plans/security-runbook.md`),
+   or the edge blocks it with a 403 before it reaches the worker
 
 ### Add a new queue consumer
 1. Define queue in `wrangler.jsonc`
