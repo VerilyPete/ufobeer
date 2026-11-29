@@ -53,6 +53,7 @@ export const ENRICHMENT_BLOCKLIST = new Set([
   "Dealer's Choice Flight",
   'Hop Head Flight',
   'Hummingbird H20',
+  'Hummingbird Water',
   'Irish Car Bomb',
   'Michelada',
   "Pub 'n Pudding Pairing",
