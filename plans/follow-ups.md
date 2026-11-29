@@ -163,13 +163,36 @@ hour, so a 24-hour max would be a safety net for prolonged FS outages.
 
 ---
 
-## 5. `Hummingbird Water` is enriched as a beer
+## 5. Mixed drinks and other non-beers stored with an ABV
 
 **Status**: Open (found 2026-11-29 while enabling Charlotte)
 
-ID `7234111`, on both the Sugar Land and Charlotte lists with a blank brewer,
-is stored as `enriched`, 5%, source `perplexity`. It is a house mixed drink;
-Sugar Land's other spelling, `Hummingbird H20`, is on the exact-match
-blocklist. A blocklist entry alone will not fix it: a sighting marks a row
-`skipped` only while it has no ABV (`src/db/seenBeers.ts`, `planSeen`). It
-needs the rule plus a one-off correction of the stored row.
+A sighting marks a row `skipped` only while it has no ABV
+(`src/db/seenBeers.ts`, `planSeen`), so a non-beer that was looked up before
+its skip rule existed keeps the ABV and is served with it. Production rows
+on 2026-11-29, none hand-verified:
+
+| ID | Name | Brewer | ABV | Source | Last seen | Skip rule today |
+|---|---|---|---|---|---|---|
+| `7234111` | Hummingbird Water | (blank) | 5 | perplexity | 2026-11-29, both stores | none |
+| `22208747` | Black & Tan | unassigned | 4.6 | perplexity | 2026-11-29, Charlotte | placeholder brewer |
+| `7227960` | Snake Bite | unassigned | 4.6 | perplexity | 2026-11-29, Charlotte | placeholder brewer |
+| `22211937` | Oktoberfest Class SL 3 | Flights | 5.5 | perplexity | 2026-09-25 | placeholder brewer, class pattern |
+| `21642006` | $5 Mystery Can (CAN) | various | 6.6 | perplexity | 2026-08-30 | placeholder brewer, mystery pattern |
+| `7229407` | Mystery Beer (CAN/BTL) | unassigned | 5.3 | perplexity | 2026-08-30 | placeholder brewer, mystery pattern |
+
+The first three are on a live taplist now, so the app shows an ABV for them.
+
+To fix:
+
+1. Add a rule for `Hummingbird Water`. It has a blank brewer, which is never a
+   skip signal, and Sugar Land's other spelling, `Hummingbird H20`, is already
+   on the exact-match blocklist.
+2. Decide how a row that already has an ABV becomes `skipped` once a rule
+   matches it: either a one-off correction of these rows (clear `abv`,
+   `confidence` and `enrichment_source`, set `skipped`), or a change so the
+   sighting or sweep does it, still leaving hand-verified rows alone. The
+   second also covers the next rule added after a lookup.
+
+Found by: unverified rows with an ABV whose brewer is a placeholder or
+`Brewfusion`. Rerun it before fixing, since the list will have moved.
