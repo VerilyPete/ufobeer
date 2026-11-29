@@ -165,7 +165,14 @@ hour, so a 24-hour max would be a safety net for prolonged FS outages.
 
 ## 5. Mixed drinks and other non-beers stored with an ABV
 
-**Status**: Open (found 2026-11-29 while enabling Charlotte)
+**Status**: Done 2026-11-29 (found the same day while enabling Charlotte).
+`Hummingbird Water` is on the exact-match blocklist, and migration
+`0016_clear_non_beer_abv.sql` corrects the six rows below by ID and name.
+The one-off correction was chosen over skipping by rule (option 2 below)
+because the skip patterns also match real beers that have an ABV
+(`Yuengling Flight (CAN)`, `True Anomaly Go Flight IPA`), and a rule-driven
+clear would have blanked them. The underlying gap remains: a non-beer looked
+up before its rule exists needs the same kind of correction.
 
 A sighting marks a row `skipped` only while it has no ABV
 (`src/db/seenBeers.ts`, `planSeen`), so a non-beer that was looked up before

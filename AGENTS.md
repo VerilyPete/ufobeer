@@ -241,6 +241,10 @@ in `src/config.ts`: name rules, placeholder brewers (`n/a`, `unassigned`, `vario
 the Saucer's `Brewfusion` house label, and name-plus-brewer entries. A blank brewer is never a skip
 signal. `skipped` is terminal, so each enrichment run first re-checks recently seen skipped rows
 (`releaseUnblockedSkips`, `src/db/skipRecovery.ts`) and returns any that no rule matches to `pending`.
+A new skip rule does not clear an ABV a row already has: sightings and the sweep mark a row
+`skipped` only while its ABV is NULL, which also protects real beers a pattern happens to match
+("Yuengling Flight (CAN)"). A non-beer that was looked up before its rule existed needs a
+targeted correction by ID and name, as in migration `0016_clear_non_beer_abv.sql`.
 
 ### Beer Sightings (`recordSeenBeers`)
 The taplist refresh and `POST /beers/sync` both write sightings through
