@@ -44,8 +44,15 @@ const seed = async (): Promise<void> => {
   ]);
 };
 
-const read = (view: UsageReportView, from: string = DAY_1, to: string = DAY_2) =>
-  readUsageReport(env.DB, { ok: true, view, from, to });
+const TODAY = '2026-11-22';
+
+const read = async (view: UsageReportView, from: string = DAY_1, to: string = DAY_2) => {
+  const result = await readUsageReport(env.DB, { ok: true, view, from, to, today: TODAY });
+  if (!result.ok) {
+    throw new Error(`refused: ${result.reason}`);
+  }
+  return result.rows;
+};
 
 const DAY_1_DAILY = {
   day: DAY_1, active_installs: 2, new_installs: 2, sessions: 2, posts: 3,
@@ -137,6 +144,24 @@ describe('readUsageReport (real D1)', () => {
     });
   });
 
+  describe('adoption of the events only newer builds send', () => {
+    it('divides a flag by every session start of the install, old builds included: one flag over ten starts is 0.1', async () => {
+      await env.DB.batch([
+        ['session_started', '2.4.0', 9],
+        ['session_started', '2.5.0', 1],
+        ['session_tracked', '2.5.0', 1],
+        ['session_with_checkin', '2.5.0', 1],
+      ].map(([event, appVersion, count]) => env.DB.prepare(
+        "INSERT INTO usage_daily (day, install_id, event, app_version, ai_status, os_major, count) VALUES (?, ?, ?, ?, 'other', 26, ?)",
+      ).bind(DAY_1, A, event, appVersion, count)));
+
+      const rows = await read('adoption');
+
+      expect(rows.find((row) => row['event'] === 'session_with_checkin')).toMatchObject({ avg_per_session: expect.closeTo(0.1, 10) });
+      expect(rows.find((row) => row['event'] === 'session_tracked')).toMatchObject({ avg_per_session: expect.closeTo(0.1, 10) });
+    });
+  });
+
   describe('breakdown view', () => {
     it('counts distinct installs per day for each app version, AI status and OS major', async () => {
       await seed();
@@ -157,6 +182,7 @@ describe('readUsageReport (real D1)', () => {
 
   describe('every view', () => {
     const VIEWS: readonly UsageReportView[] = ['daily', 'events', 'adoption', 'breakdown'];
+    // Retention has its own suite: a cohort needs a completed week to return any row.
 
     it.each(VIEWS)('returns exactly the fields USAGE_REPORT_FIELDS lists (%s)', async (view) => {
       await seed();
@@ -191,6 +217,7 @@ describe('readUsageReport (real D1)', () => {
       ['events', []],
       ['adoption', []],
       ['breakdown', []],
+      ['retention', []],
     ] as const)('returns an empty array for a range with no usage (%s)', async (view, expected) => {
       await seed();
 

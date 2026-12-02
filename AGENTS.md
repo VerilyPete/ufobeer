@@ -64,14 +64,19 @@ rollback floor in `plans/abv-untappd-fallback.md`). The native BeerSelector app 
 - `POST /usage` - Beta usage telemetry from BeerSelector (per-install daily feature counts)
 
 ### Reports (API key plus `Authorization: Bearer <USAGE_REPORT_TOKEN>`)
-- `GET /reports/usage?view=daily|events|adoption|breakdown&from=YYYY-MM-DD&to=YYYY-MM-DD` -
+- `GET /reports/usage?view=daily|events|adoption|breakdown|retention|ratios&from=YYYY-MM-DD&to=YYYY-MM-DD` -
   Aggregate usage for the Grafana dashboard; never returns an install ID.
   The token works nowhere else, and `ADMIN_SECRET` doesn't work here. Reads
   have their own bucket (`USAGE_REPORT_RATE_LIMIT_RPM`, checked after the
   token) outside the shared per-key limiter. `from` defaults to 89 days ago
   (90 days including today) and must be inside the 730-day retention window; `to` defaults to today
   and can't be later. Queries live in `src/db/usage-report.ts`; metric
-  definitions are in `plans/usage-dashboards.md` (Read endpoint).
+  definitions are in `plans/usage-dashboards.md` (Read endpoint) and, for
+  `retention` and `ratios`, `plans/usage-insights.md`. Those two views answer
+  400 `usage_report_over_budget` when the range holds more than
+  `USAGE_REPORT_ROW_BUDGET` (50,000) `usage_daily` rows; they were
+  benchmarked at that size (`USAGE_BENCH=1 npx vitest run test/benchmarks`),
+  so repeat the benchmark in the plan before raising it.
 
 ### Admin (admin API key required)
 - `POST /admin/enrich/trigger` - Trigger enrichment processing
@@ -313,11 +318,14 @@ quota, and admin DLQ replay reports them in `skipped_verified`.
   per table per tick: `usage_daily`, `usage_installs` and `usage_ingest_daily`
   730 days, `usage_batches` 8 days (the dedup window).
 - Daily health check (17:00 UTC tick) logs `usage_daily` size and cleanup
-  backlog, and alerts when the previous UTC day reached either growth budget;
+  backlog, and alerts when the previous UTC day reached either growth budget
+  or the default 90-day report range holds 80% of the report row budget;
   alerts go out via `console.error` and the error-alerts tail worker.
 - Adding an event: add it to `USAGE_EVENTS` in `src/schemas/request.ts` and
-  recompute the reap throughput note in `src/constants.ts`. Until deployed,
-  the worker drops the unknown event and nothing breaks.
+  recompute the reap throughput note in `src/constants.ts`; the reviewed
+  rows-a-day literal in `test/constants.test.ts` fails until the storage
+  bound has been looked at again. Until deployed, the worker drops the
+  unknown event and nothing breaks.
 - Queries and monitoring: `.claude/usage-telemetry.md`. Design: `plans/usage-telemetry.md`.
 
 ## Testing

@@ -129,7 +129,8 @@ Aggregate usage for the Grafana dashboard (`plans/usage-dashboards.md`).
 Needs `X-API-Key` and `Authorization: Bearer <USAGE_REPORT_TOKEN>`; the token
 is accepted nowhere else and `ADMIN_SECRET` is not accepted here.
 
-**Query:** `view` is `daily`, `events`, `adoption` or `breakdown`. `from` and
+**Query:** `view` is `daily`, `events`, `adoption`, `breakdown`, `retention`
+or `ratios`. `from` and
 `to` are inclusive UTC days, given as `YYYY-MM-DD` or as epoch milliseconds
 (Grafana's `${__from}` and `${__to}`), which become their UTC day on the
 server so the caller's timezone can't shift the range. `from` defaults to 89
@@ -144,15 +145,28 @@ to today and can't be later; `from` can't be after `to`.
 | `events` | day and event used | `day, event, count, installs` |
 | `adoption` | event used in the range | `event, installs_using, active_installs, share, avg_per_session` |
 | `breakdown` | day and dimension value | `day, dimension, value, active_installs` |
+| `retention` | cohort week and completed 7-day period since each install's first report | `cohort_week, weeks_since, cohort_installs, eligible_installs, retained_installs, share` |
+| `ratios` | named ratio and scope (`all`, plus the ten app versions with the most installs) | `ratio, scope, numerator, denominator, value, installs, installs_with_numerator` |
 
 In `daily`, `posts` is `null` before 2026-11-10 and the drop counters are
 `null` before 2026-11-12, the days each began. `avg_per_session` is `null`
 when the installs using an event reported no sessions. In `breakdown`, an
 install that changed value during a day counts under each value.
 
+`retention` and `ratios` are defined in `plans/usage-insights.md` (Parts A
+and B). In `retention`, a period appears only once it is complete, so a
+cohort with no complete first week has no rows. In `ratios`, every ratio is
+returned for every scope; `value` is `null` when the denominator is 0, and
+only `ai_fallback_share_of_published` is bounded at 1. Both are refused when
+the range holds more than 50,000 `usage_daily` rows
+(`USAGE_REPORT_ROW_BUDGET`), the size they were benchmarked at.
+
 **Responses:** `200` with a JSON array of flat rows and `Cache-Control:
 no-store`; `400` with
-`{"error": "Invalid report query", "detail": ...}`; `401` without a valid
+`{"error": "Invalid report query", "detail": ...}`, or for `retention` and
+`ratios` over the row budget
+`{"error": "Usage report over budget", "code": "usage_report_over_budget", "detail": ...}`
+(narrow `from` and `to`; each refusal is logged with `console.error`); `401` without a valid
 API key or report token; `429` over the report limit.
 
 The token is in the macOS login Keychain on Pete's Mac:

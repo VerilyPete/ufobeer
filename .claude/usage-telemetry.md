@@ -258,3 +258,33 @@ Set `USAGE_ENABLED` to anything but `"true"` in `wrangler.jsonc` `vars`
 and deploy. `/usage` then answers 204 without writing, so clients delete
 their batches and do not pile up retries. Retention and the health check
 keep running.
+
+## Retention and ratios (`/reports/usage`)
+
+Two report views added by `plans/usage-insights.md`; the definitions and
+their limits are there (Parts A and B, and "What these numbers can and
+can't say").
+
+- `view=retention`: for installs first seen in the range, how many reported
+  again in each 7-day period after their own first day. A period shows only
+  once it is complete. It is "reported again", not "visited again": days are
+  receipt days, and a reinstall is a new install.
+- `view=ratios`: named ratios of received totals, for `all` and for the ten
+  app versions with the most installs. Each is a pooled rate over the
+  range, so only `ai_fallback_share_of_published` is bounded at 1. The five
+  ratios over `session_tracked` and `checkin_tracked` stay at 0 with a
+  `null` value until an app build sends those events.
+
+**`usage_report_over_budget` (HTTP 400).** The range holds more than 50,000
+`usage_daily` rows, the size both views were benchmarked at. Narrow `from`
+and `to` in Grafana. The daily health check warns earlier, when the default
+90-day range reaches 40,000 rows. To raise the budget, repeat the benchmark
+in the plan (Query budget) at the new size first: locally with
+`USAGE_BENCH=1 npx vitest run test/benchmarks`, then on a hosted D1 test
+database (create one, apply `migrations/`, run the `seed-*.sql` files with
+`wrangler d1 execute --remote --file`, and delete it afterwards) with the
+SQL written by
+`USAGE_BENCH_SQL_DIR=<dir> npm run test:unit -- --run test/support/usageHostedBenchmark.test.ts`
+(each batch in `bench.json` is run with `wrangler d1 execute --remote
+--command`). Leave about 10 s between hosted runs: back-to-back runs were
+refused with D1 error 7429 (overloaded).

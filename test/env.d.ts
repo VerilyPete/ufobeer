@@ -15,5 +15,7 @@ declare module 'vitest' {
 	interface ProvidedContext {
 		/** Every queue consumer's retry settings, from wrangler.jsonc */
 		queueConsumers: QueueConsumerSettings[];
+		/** True when USAGE_BENCH=1: run the 50,000-row usage report benchmark */
+		usageBench: boolean;
 	}
 }

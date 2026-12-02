@@ -10,9 +10,11 @@ import {
   SYNC_BODY_MAX_BYTES,
   SMALL_JSON_BODY_MAX_BYTES,
   FLYING_SAUCER_RESPONSE_MAX_BYTES,
+  USAGE_POST_DAILY_CAP,
+  USAGE_REAP_LIMIT,
 } from '../src/constants';
 import { SYNC_CONSTANTS } from '../src/types';
-import { BATCH_MAX_IDS, BATCH_ID_MAX_LENGTH } from '../src/schemas/request';
+import { BATCH_MAX_IDS, BATCH_ID_MAX_LENGTH, USAGE_EVENTS, USAGE_MAX_EVENT_ITEMS } from '../src/schemas/request';
 
 // =============================================================================
 // Inbound JSON Body Limit Fixtures
@@ -117,5 +119,29 @@ describe('SMALL_JSON_BODY_MAX_BYTES fixture', () => {
     expect(SMALL_JSON_BODY_MAX_BYTES).toBeGreaterThan(measuredBytes);
     const headroomRatio = SMALL_JSON_BODY_MAX_BYTES / measuredBytes;
     expect(headroomRatio).toBeGreaterThan(4); // more than 4x headroom
+  });
+});
+
+// =============================================================================
+// Usage telemetry growth (plans/usage-insights.md, Part E)
+// =============================================================================
+
+describe('usage telemetry growth', () => {
+  const CRON_TICKS_PER_DAY = 72;
+  const rowsPerDayAtThePostCap = USAGE_EVENTS.length * USAGE_POST_DAILY_CAP;
+
+  it('fits a report holding every known event inside the envelope', () => {
+    expect(USAGE_EVENTS.length).toBeLessThanOrEqual(USAGE_MAX_EVENT_ITEMS);
+  });
+
+  it('can reap more usage_daily rows a day than the post cap can add', () => {
+    expect(rowsPerDayAtThePostCap).toBeLessThan(USAGE_REAP_LIMIT * CRON_TICKS_PER_DAY);
+  });
+
+  it('adds at most the reviewed 16,000 usage_daily rows a day', () => {
+    // A literal on purpose: adding an event changes this figure, and with it
+    // the storage bound in src/constants.ts (11.7 million rows, about 3.5 GB,
+    // over the 730-day window). Review that before changing the number.
+    expect(rowsPerDayAtThePostCap).toBe(16_000);
   });
 });

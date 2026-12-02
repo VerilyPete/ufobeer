@@ -62,7 +62,7 @@ import {
 import { handleLiveness } from './handlers/health';
 import { SYNC_CONSTANTS } from './types';
 import { handleEnrichmentBatch, handleCleanupBatch, handleDlqBatch, handleCleanupDlqBatch } from './queue';
-import { USAGE_RATE_LIMIT_RPM, USAGE_REPORT_RATE_LIMIT_RPM } from './constants';
+import { USAGE_RATE_LIMIT_RPM, USAGE_REPORT_RATE_LIMIT_RPM, USAGE_REPORT_ROW_BUDGET } from './constants';
 
 // ============================================================================
 // Admin Audit Outcome Classification
@@ -305,7 +305,28 @@ export default {
           'Invalid report query'
         );
       }
-      return respond(await readUsageReport(env.DB, query), 200, reportHeaders);
+      const report = await readUsageReport(env.DB, query);
+      if (!report.ok) {
+        console.error('usage_report_over_budget', {
+          view: query.view,
+          from: query.from,
+          to: query.to,
+          rowBudget: USAGE_REPORT_ROW_BUDGET,
+          requestId: requestContext.requestId,
+        });
+        return respond(
+          {
+            error: 'Usage report over budget',
+            code: 'usage_report_over_budget',
+            detail: `The range holds more than ${USAGE_REPORT_ROW_BUDGET} usage rows. Narrow from and to.`,
+            requestId: requestContext.requestId,
+          },
+          400,
+          reportHeaders,
+          'Usage report over budget'
+        );
+      }
+      return respond(report.rows, 200, reportHeaders);
     }
 
     // Create new context with the authenticated API key hash (RequestContext is readonly).

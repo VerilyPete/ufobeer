@@ -7,22 +7,24 @@
  * so a reaped day can never come back as a false zero.
  */
 
-import { USAGE_DAILY_RETENTION_DAYS, USAGE_REPORT_DEFAULT_DAYS } from '../constants';
+import { USAGE_DAILY_RETENTION_DAYS, USAGE_REPORT_DEFAULT_DAYS, USAGE_REPORT_ROW_BUDGET } from '../constants';
 import { getToday } from '../utils/date';
 import {
   readAdoptionReport,
   readBreakdownReport,
   readDailyReport,
   readEventsReport,
+  readRatiosReport,
+  readRetentionReport,
   type UsageReportRange,
 } from '../db/usage-report';
 
-export const USAGE_REPORT_VIEWS = ['daily', 'events', 'adoption', 'breakdown'] as const;
+export const USAGE_REPORT_VIEWS = ['daily', 'events', 'adoption', 'breakdown', 'retention', 'ratios'] as const;
 
 export type UsageReportView = (typeof USAGE_REPORT_VIEWS)[number];
 
 export type UsageReportQuery =
-  | Readonly<{ ok: true; view: UsageReportView; from: string; to: string }>
+  | Readonly<{ ok: true; view: UsageReportView; from: string; to: string; today: string }>
   | Readonly<{ ok: false; error: string }>;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -82,22 +84,37 @@ export function parseUsageReportQuery(params: URLSearchParams, now: number): Usa
   if (from > to) {
     return invalid('from must be on or before to');
   }
-  return { ok: true, view, from, to };
+  return { ok: true, view, from, to, today };
 }
 
 export type UsageReportRow = Readonly<Record<string, string | number | null>>;
 
-const READERS: Readonly<Record<UsageReportView, (db: D1Database, range: UsageReportRange) => Promise<readonly UsageReportRow[]>>> = {
-  daily: readDailyReport,
-  events: readEventsReport,
-  adoption: readAdoptionReport,
-  breakdown: readBreakdownReport,
+export type UsageReportResult =
+  | Readonly<{ ok: true; rows: readonly UsageReportRow[] }>
+  | Readonly<{ ok: false; reason: 'over_budget' }>;
+
+type UsageReportReader = (db: D1Database, range: UsageReportRange, rowBudget: number) => Promise<UsageReportResult>;
+
+const unbudgeted = (read: (db: D1Database, range: UsageReportRange) => Promise<readonly UsageReportRow[]>): UsageReportReader =>
+  async (db, range) => ({ ok: true, rows: await read(db, range) });
+
+const READERS: Readonly<Record<UsageReportView, UsageReportReader>> = {
+  daily: unbudgeted(readDailyReport),
+  events: unbudgeted(readEventsReport),
+  adoption: unbudgeted(readAdoptionReport),
+  breakdown: unbudgeted(readBreakdownReport),
+  retention: readRetentionReport,
+  ratios: readRatiosReport,
 };
 
-/** Rows for a validated query, from the view's aggregate query. */
+/**
+ * Rows for a validated query, from the view's aggregate query. The
+ * retention and ratios views refuse a range holding more usage rows than `rowBudget`.
+ */
 export async function readUsageReport(
   db: D1Database,
-  { view, from, to }: Extract<UsageReportQuery, { ok: true }>,
-): Promise<readonly UsageReportRow[]> {
-  return READERS[view](db, { from, to });
+  { view, from, to, today }: Extract<UsageReportQuery, { ok: true }>,
+  rowBudget: number = USAGE_REPORT_ROW_BUDGET,
+): Promise<UsageReportResult> {
+  return READERS[view](db, { from, to, today }, rowBudget);
 }

@@ -27,6 +27,9 @@ import {
   USAGE_NEW_INSTALL_DAILY_CAP,
   USAGE_POST_DAILY_CAP,
   USAGE_REAP_LIMIT,
+  USAGE_REPORT_DEFAULT_DAYS,
+  USAGE_REPORT_ROW_BUDGET,
+  USAGE_REPORT_ROW_BUDGET_WARN_SHARE,
 } from '../constants';
 import { getToday } from '../utils/date';
 
@@ -242,12 +245,17 @@ const isHealthCheckTick = (now: number): boolean => {
  * an invented-install flood or growth past the budgets, a backlog over a
  * day means cleanup is falling behind ingest, and a day at a cap means
  * posts were dropped. A capped post is still a 204 logged at info level,
- * so this is the only alert for it.
+ * so this is the only alert for it. It also warns when the default report
+ * range is near the report row budget: a once-a-day sample of one range, so
+ * it catches steady growth and can miss a burst or a longer range.
  */
 export async function runUsageHealthCheck(
   db: D1Database,
   now: number = Date.now(),
-  { usageDailyRowAlert = USAGE_DAILY_ROW_ALERT }: Readonly<{ usageDailyRowAlert?: number }> = {},
+  {
+    usageDailyRowAlert = USAGE_DAILY_ROW_ALERT,
+    reportRowBudget = USAGE_REPORT_ROW_BUDGET,
+  }: Readonly<{ usageDailyRowAlert?: number; reportRowBudget?: number }> = {},
 ): Promise<UsageHealthCheckResult> {
   if (!isHealthCheckTick(now)) {
     return { checked: false };
@@ -262,8 +270,9 @@ export async function runUsageHealthCheck(
       (SELECT MIN(day) FROM usage_daily) AS daily_oldest,
       (SELECT MIN(last_seen_day) FROM usage_installs) AS installs_oldest,
       (SELECT MIN(received_at) FROM usage_batches) AS batches_oldest,
-      (SELECT MIN(day) FROM usage_ingest_daily) AS ingest_oldest`)
-    .bind(previousDay)
+      (SELECT MIN(day) FROM usage_ingest_daily) AS ingest_oldest,
+      (SELECT COUNT(*) FROM (SELECT 1 FROM usage_daily WHERE day BETWEEN ?2 AND ?3 LIMIT ?4)) AS report_range_rows`)
+    .bind(previousDay, getToday(new Date(now - (USAGE_REPORT_DEFAULT_DAYS - 1) * DAY_MS)), getToday(new Date(now)), reportRowBudget + 1)
     .first<{
       previous_day_posts: number | null;
       previous_day_new_installs: number;
@@ -272,6 +281,7 @@ export async function runUsageHealthCheck(
       installs_oldest: string | null;
       batches_oldest: number | null;
       ingest_oldest: string | null;
+      report_range_rows?: number;
     }>();
 
   const usageDailyRows = row?.daily_rows ?? 0;
@@ -281,6 +291,7 @@ export async function runUsageHealthCheck(
   const ingestOldest = row?.ingest_oldest ?? null;
   const previousDayPosts = row?.previous_day_posts ?? 0;
   const previousDayNewInstalls = row?.previous_day_new_installs ?? 0;
+  const reportRangeRows = row?.report_range_rows ?? 0;
   const overdueMs: Readonly<Record<UsageTable, number>> = {
     usage_daily: overdue(dailyOldest === null ? null : dayExpiresAt(dailyOldest, USAGE_DAILY_RETENTION_DAYS), now),
     usage_installs: overdue(installsOldest === null ? null : dayExpiresAt(installsOldest, USAGE_DAILY_RETENTION_DAYS), now),
@@ -300,6 +311,9 @@ export async function runUsageHealthCheck(
       : []),
     ...(previousDayNewInstalls >= USAGE_NEW_INSTALL_DAILY_CAP
       ? [`[usage-health] new installs reached the daily cap (${USAGE_NEW_INSTALL_DAILY_CAP}) on ${previousDay}; posts from any further new installs that day were dropped`]
+      : []),
+    ...(reportRangeRows >= reportRowBudget * USAGE_REPORT_ROW_BUDGET_WARN_SHARE
+      ? [`[usage-health] the default ${USAGE_REPORT_DEFAULT_DAYS}-day report range holds ${reportRangeRows > reportRowBudget ? `more than ${reportRowBudget}` : reportRangeRows} usage_daily rows, at or above ${USAGE_REPORT_ROW_BUDGET_WARN_SHARE * 100}% of the report row budget (${reportRowBudget}); retention and ratios reports are refused above the budget`]
       : []),
   ];
 

@@ -172,6 +172,8 @@ describe('parseUsageReport event items', () => {
       'untappd_opened', 'suggestions_opened', 'apple_intelligence_used', 'local_matching_used',
       'fallback_deadline_expired', 'fallback_provider_failure', 'fallback_invalid_output',
       'fallback_context_budget',
+      'session_tracked', 'session_with_checkin', 'session_with_suggestions',
+      'checkin_tracked', 'checkin_delivered', 'checkin_attempt_failed', 'checkin_needs_review',
     ];
 
     const result = eventsOf(specifiedEvents.map((name, i) => ({ name, count: i + 1 })));
