@@ -142,7 +142,7 @@ export const USAGE_INGEST_RETENTION_DAYS = 730;
 
 /**
  * Maximum rows deleted per usage table per cron tick. At the growth budget
- * usage_daily gains at most 500 posts x 25 events = 12,500 rows a day; 72
+ * usage_daily gains at most 500 posts x 32 events = 16,000 rows a day; 72
  * ticks a day x 5,000 = 360,000 a day, many times worst-case ingest.
  * Recompute when events are added or the post cap changes.
  */
@@ -159,8 +159,8 @@ export const USAGE_HEALTH_CHECK_UTC_HOUR = 17;
  * worst case of 300 bytes a row (table plus both indexes), 3% of D1's 10 GB
  * limit. 100 installs a day writing 7 event rows each reach about 511,000
  * rows over the 730-day window, so real beta traffic stays under it; a
- * flood of invented installs at the post cap (12,500 rows a day) crosses it
- * in about 80 days. The post-cap alert fires on the flood's first day.
+ * flood of invented installs at the post cap (16,000 rows a day) crosses it
+ * in about 63 days. The post-cap alert fires on the flood's first day.
  */
 export const USAGE_DAILY_ROW_ALERT = 1_000_000;
 
@@ -178,8 +178,8 @@ export const USAGE_NEW_INSTALL_DAILY_CAP = 100;
 /**
  * Usage posts written per UTC day across all installs. Invented install IDs
  * can be reused on later days, so this cap is what bounds usage_daily: at
- * most 500 posts x 25 events = 12,500 rows a day, about 9.1 million rows
- * (roughly 2.7 GB at 300 bytes a row) over the 730-day window. The daily
+ * most 500 posts x 32 events = 16,000 rows a day, about 11.7 million rows
+ * (roughly 3.5 GB at 300 bytes a row) over the 730-day window. The daily
  * usage health check alerts on a day that reached it.
  */
 export const USAGE_POST_DAILY_CAP = 500;
@@ -482,3 +482,21 @@ export const TAPLIST_FORMAT_VERSION = 1;
  * sighting is skipped exactly when an earlier one landed in the same hour.
  */
 export const LAST_SEEN_REFRESH_MS = 60 * 60 * 1000;
+
+/**
+ * Most usage_daily rows a retention or ratios report may hold in its range.
+ * A larger range is refused with usage_report_over_budget. This is the size
+ * both reports were benchmarked at (plans/usage-insights.md, Query budget);
+ * raise it only after repeating that benchmark at the new size.
+ */
+export const USAGE_REPORT_ROW_BUDGET = 50_000;
+
+/** The daily usage health check warns when the default report range holds this share of the row budget. */
+export const USAGE_REPORT_ROW_BUDGET_WARN_SHARE = 0.8;
+
+/**
+ * App versions that get their own rows in the ratios report: the ones with
+ * the most distinct installs in the range. app_version is client-chosen, so
+ * without a bound one day of posts could ask for 500 scopes.
+ */
+export const USAGE_RATIO_VERSION_SCOPES = 10;

@@ -41,8 +41,22 @@ Coarse feature counters, enough to build a per-install profile ("41 sessions,
 and to see what share of installs use each feature. This is not fine-grained
 tracing: no beer IDs, no search terms, no timings.
 
-Each event fires **once per user action** (unit: one action), from the user
-action itself, never from view lifecycle hooks. `RootView` keeps every tab's
+Events are counted at one of three points (the last two were added by
+`plans/usage-insights.md`):
+
+- **At a user action.** Most events fire once per user action (unit: one
+  action), including the check-in events counted when a check-in is saved
+  locally.
+- **At the session decision.** `session_started` and `session_tracked` fire
+  when a session starts. `session_with_checkin` and
+  `session_with_suggestions` fire at most once per tracked session, on its
+  first check-in or Suggestions open.
+- **At a dispatch outcome.** `checkin_delivered`, `checkin_attempt_failed`
+  and `checkin_needs_review` fire when `processOperations` finishes an
+  attempt on a check-in, which can be long after the user's action and more
+  than once per check-in.
+
+None fires from a view lifecycle hook. `RootView` keeps every tab's
 screen mounted and hides inactive ones with opacity (`RootView.swift:48-52`),
 so `onAppear` would count invisible screens.
 
@@ -73,6 +87,16 @@ so `onAppear` would count invisible screens.
 | `fallback_provider_failure` | Same, with `providerFailure` (includes the model becoming unavailable mid-request) |
 | `fallback_invalid_output` | Same, with `invalidOutput` |
 | `fallback_context_budget` | Same, with `contextBudgetExhausted` |
+| `session_tracked` | A session starts, in the same write as `session_started`. Sent only by builds that also send the two flags below, so the flags have a matching denominator |
+| `session_with_checkin` | The first `checkin_queued` of a tracked session; at most once per session |
+| `session_with_suggestions` | The first `suggestions_opened` of a tracked session; at most once per session |
+| `checkin_tracked` | With `checkin_queued`, in the same write, when the queued operation carries the outcome marker |
+| `checkin_delivered` | A marked check-in was accepted by Flying Saucer and its local row deleted; at most once per check-in |
+| `checkin_attempt_failed` | A dispatch of a marked check-in was entered and failed, whether or not a request left the device; cancelled attempts are not counted |
+| `checkin_needs_review` | A failed attempt left a marked check-in needing review; can repeat for one check-in |
+
+The last seven are specified in `plans/usage-insights.md` (Parts C and D),
+which also lists what they can't say.
 
 **Suggestion outcomes:** the fallback events map one-to-one to
 `RecommendationController`'s failure cases. A device on which
@@ -106,9 +130,15 @@ mapping, so a new case cannot be silently mislabelled.
 `db.enqueue(type:"CHECK_IN_BEER", …)` succeeds inside `checkIn`, whatever
 happens to delivery afterwards (`.added`, `.savedForRetry`, `.needsReview`,
 or a later reload error). `checkin_from_suggestion` counts at the same point
-when `recommendation == true`. Later delivery by `processOperations`,
-including automatic retries, counts nothing; a user-initiated retry counts
-only `operation_retried`. Confirmed remote delivery is not measured.
+when `recommendation == true`. For a check-in queued by a build without the
+outcome marker, later delivery by `processOperations`, including automatic
+retries, counts nothing, and a user-initiated retry counts only
+`operation_retried`. For a marked check-in (`checkin_tracked`), each attempt
+`processOperations` makes also counts its outcome: `checkin_delivered`, or
+`checkin_attempt_failed` and, when the attempt leaves it in review,
+`checkin_needs_review`. A manual retry counts `operation_retried` and then
+the outcome of the attempt it starts. "Delivered" means accepted and cleared
+locally; it is not proof the beer is on the member's queue.
 
 **Rewards and queue:** `queueReward` and `deleteQueueEntry` return nothing,
 swallow errors, and return quietly when a guard rejects the action, so
@@ -359,8 +389,8 @@ and counted in Analytics Engine with its reason (`new_install_cap`,
 daily usage health check also raises an alert when the previous UTC day
 reached either cap. Under sustained abuse, real users lose data for the rest
 of that day. That is acceptable during beta. Worst case is 500 posts × the
-number of known events (25 today) = 12,500 rows a day, about 9.1 million rows
-(roughly 2.7 GB at a measured 300 bytes a row) over the 730-day window.
+number of known events (32 today) = 16,000 rows a day, about 11.7 million rows
+(roughly 3.5 GB at a measured 300 bytes a row) over the 730-day window.
 Invented install IDs can be reused on later days, so the post cap, not
 retention, is what bounds storage.
 
@@ -528,8 +558,8 @@ Cleanup jobs follow the existing pattern in `src/handlers/scheduled.ts`
 
 **Throughput:** cleanup must remove rows faster than they can arrive. At the
 growth budget, `usage_daily` gains at most 500 × (known events) rows a
-day, 12,500 with today's 25 events. The cron runs 72 times a day, so each tick
-must delete at least about 175 rows to keep up. Recompute this whenever events
+day, 16,000 with today's 32 events. The cron runs 72 times a day, so each tick
+must delete at least about 223 rows to keep up. Recompute this whenever events
 are added. Each reap limit is set to **5,000 rows per tick** (about 360,000 a
 day), many times the worst-case ingest, so a backlog from about a day of
 missed ticks drains within a day. Longer outages take proportionally longer. `usage_batches` gains at most 500 rows a day and

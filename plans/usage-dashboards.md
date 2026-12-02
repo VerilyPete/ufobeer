@@ -44,6 +44,7 @@ CPU, WAF) and are out of scope here.
 | Per-install questions | Still `wrangler d1 execute`, by hand. Not exposed to Grafana. |
 | Ingest drops | Counted per reason in D1 (`usage_ingest_daily`), saturating at a daily ceiling, so the dashboard needs no second data source. Dropped reports and dropped event entries are counted separately. |
 | Privacy page | "Never sold or shared" stays as written. Pete, 2026-11-10: Grafana receives only aggregated totals that can't be linked to anyone. Only the retention period changes. |
+| Retention view | Pete, 2026-11-30: `view=retention` (`plans/usage-insights.md`) is served to Grafana with no minimum cohort size. Its rows carry no install ID, but a weekly cohort with one install shows that one install's week-by-week reporting, which the other views don't. Accepted for the beta; revisit when the app leaves beta. |
 
 ## Storage bound
 

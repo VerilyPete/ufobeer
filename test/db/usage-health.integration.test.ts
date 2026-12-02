@@ -127,6 +127,73 @@ describe('runUsageHealthCheck (real D1)', () => {
     errors.mockRestore();
   });
 
+  describe('report row budget warning', () => {
+    const today = utcDay(CHECK_TICK);
+    const firstDefaultDay = utcDay(START_OF_TODAY - 89 * DAY_MS);
+    const dayBeforeDefaultRange = utcDay(START_OF_TODAY - 90 * DAY_MS);
+
+    const insertMany = (day: string, count: number) =>
+      env.DB.batch(Array.from({ length: count }, (_, i) => insertDaily(day, `${day}-${i}`)));
+
+    it('stays silent below 80% of the budget for the default 90-day report range', async () => {
+      await insertMany(today, 3);
+      const errors = captureErrors();
+
+      const result = await runUsageHealthCheck(env.DB, CHECK_TICK, { reportRowBudget: 5 });
+
+      expect(result.checked && result.alerts).toEqual([]);
+      expect(errors).not.toHaveBeenCalled();
+      errors.mockRestore();
+    });
+
+    it('alerts at exactly 80% of the budget, counting the first and last day of the range', async () => {
+      await insertMany(today, 2);
+      await insertMany(firstDefaultDay, 2);
+      const errors = captureErrors();
+
+      const result = await runUsageHealthCheck(env.DB, CHECK_TICK, { reportRowBudget: 5 });
+
+      expect(result.checked && result.alerts).toEqual([
+        '[usage-health] the default 90-day report range holds 4 usage_daily rows, at or above 80% of the report row budget (5); retention and ratios reports are refused above the budget',
+      ]);
+      expect(errors).toHaveBeenCalledTimes(1);
+      errors.mockRestore();
+    });
+
+    it('says "more than" the budget once the range is over it, since the count stops there', async () => {
+      await insertMany(today, 7);
+      const errors = captureErrors();
+
+      const result = await runUsageHealthCheck(env.DB, CHECK_TICK, { reportRowBudget: 5 });
+
+      expect(result.checked && result.alerts).toEqual([
+        expect.stringContaining('holds more than 5 usage_daily rows'),
+      ]);
+      errors.mockRestore();
+    });
+
+    it('does not count rows older than the default range', async () => {
+      await insertMany(today, 3);
+      await insertMany(dayBeforeDefaultRange, 5);
+      const errors = captureErrors();
+
+      const result = await runUsageHealthCheck(env.DB, CHECK_TICK, { reportRowBudget: 5 });
+
+      expect(result.checked && result.alerts).toEqual([]);
+      errors.mockRestore();
+    });
+
+    it('uses a budget of 50,000 by default: silent with a handful of rows', async () => {
+      await insertMany(today, 4);
+      const errors = captureErrors();
+
+      const result = await runUsageHealthCheck(env.DB, CHECK_TICK);
+
+      expect(result.checked && result.alerts).toEqual([]);
+      errors.mockRestore();
+    });
+  });
+
   describe('growth budget alerts', () => {
     const yesterday = utcDay(START_OF_TODAY - DAY_MS);
 

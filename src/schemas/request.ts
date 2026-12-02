@@ -191,6 +191,13 @@ export const USAGE_EVENTS = [
   'fallback_provider_failure',
   'fallback_invalid_output',
   'fallback_context_budget',
+  'session_tracked',
+  'session_with_checkin',
+  'session_with_suggestions',
+  'checkin_tracked',
+  'checkin_delivered',
+  'checkin_attempt_failed',
+  'checkin_needs_review',
 ] as const;
 
 export const USAGE_AI_STATUSES = [

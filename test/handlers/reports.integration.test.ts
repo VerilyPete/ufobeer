@@ -13,7 +13,7 @@ import { parseUsageReportQuery } from '../../src/handlers/reports';
 
 // Per-minute limit for report reads, plans/usage-dashboards.md (Read endpoint).
 const REPORT_RATE_LIMIT_RPM = 60;
-const VIEWS = ['daily', 'events', 'adoption', 'breakdown'] as const;
+const VIEWS = ['daily', 'events', 'adoption', 'breakdown', 'retention', 'ratios'] as const;
 
 // Midday UTC and mid-minute: far from the day edge the default range and
 // "today" depend on, and from the minute edge the rate-limit tests depend on.
@@ -205,6 +205,76 @@ describe('GET /reports/usage', () => {
     });
   });
 
+  describe('row budget', () => {
+    const BUDGETED_VIEWS = ['retention', 'ratios'] as const;
+    const UNBUDGETED_VIEWS = ['daily', 'events', 'adoption', 'breakdown'] as const;
+
+    // One more usage_daily row than USAGE_REPORT_ROW_BUDGET (50,000), all received yesterday.
+    const seedOverBudget = () => env.DB.prepare(`
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50001)
+      INSERT INTO usage_daily (day, install_id, event, app_version, ai_status, os_major, count)
+      SELECT '2026-11-10', printf('install-%06d', i), 'view_home', '2.5.0', 'other', 26, 1 FROM n`).run();
+
+    it.each(BUDGETED_VIEWS)('refuses the %s view with a 400 that says to narrow the range', async (view) => {
+      await seedOverBudget();
+
+      const response = await quietly(() => getReport({ path: `/reports/usage?view=${view}` }));
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        error: 'Usage report over budget',
+        code: 'usage_report_over_budget',
+        detail: 'The range holds more than 50000 usage rows. Narrow from and to.',
+        requestId: expect.stringMatching(/.+/),
+      });
+      expect(response.headers.get('X-RateLimit-Limit')).toBe(String(REPORT_RATE_LIMIT_RPM));
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(await auditRows()).toEqual([{ path: '/reports/usage', status_code: 400 }]);
+    });
+
+    it.each(BUDGETED_VIEWS)('logs an error for each refusal of the %s view', async (view) => {
+      await seedOverBudget();
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      await getReport({ path: `/reports/usage?view=${view}&from=2026-11-01&to=2026-11-10` });
+
+      expect(errors).toHaveBeenCalledTimes(1);
+      expect(String(errors.mock.calls[0]?.[0])).toContain('usage_report_over_budget');
+      expect(JSON.stringify(errors.mock.calls[0])).toContain('2026-11-01');
+      errors.mockRestore();
+    });
+
+    it.each(BUDGETED_VIEWS)('serves the %s view for a narrower range over the same data', async (view) => {
+      await seedOverBudget();
+
+      const response = await getReport({ path: `/reports/usage?view=${view}&from=2026-11-01&to=2026-11-09` });
+
+      expect(response.status).toBe(200);
+      expect(Array.isArray(await response.json())).toBe(true);
+    });
+
+    it.each(UNBUDGETED_VIEWS)('still serves the %s view over the same data', async (view) => {
+      await seedOverBudget();
+
+      const response = await getReport({ path: `/reports/usage?view=${view}&from=2026-11-10&to=2026-11-10` });
+
+      expect(response.status).toBe(200);
+      expect((await response.json<readonly unknown[]>()).length).toBeGreaterThan(0);
+    });
+
+    it('answers a database failure with the generic 500, not a budget refusal', async () => {
+      await env.DB.prepare('ALTER TABLE usage_installs RENAME TO usage_installs_away').run();
+      try {
+        const response = await quietly(() => getReport({ path: '/reports/usage?view=retention' }));
+
+        expect(response.status).toBe(500);
+        expect(JSON.stringify(await response.json())).not.toContain('usage_report_over_budget');
+      } finally {
+        await env.DB.prepare('ALTER TABLE usage_installs_away RENAME TO usage_installs').run();
+      }
+    });
+  });
+
   describe('rate limiting', () => {
     it(`allows ${REPORT_RATE_LIMIT_RPM} reads a minute across IPs, then returns 429`, async () => {
       const statuses = await Array.from({ length: REPORT_RATE_LIMIT_RPM + 1 }, (_, i) => i).reduce(
@@ -246,7 +316,7 @@ describe('parseUsageReportQuery', () => {
       const weekEarlier = lateEveningInChicago - 7 * 24 * 60 * 60 * 1000;
 
       expect(query(`view=daily&from=${weekEarlier}&to=${lateEveningInChicago}`)).toEqual({
-        ok: true, view: 'daily', from: '2026-11-04', to: '2026-11-11',
+        ok: true, view: 'daily', from: '2026-11-04', to: '2026-11-11', today: '2026-11-11',
       });
     });
 
@@ -264,12 +334,12 @@ describe('parseUsageReportQuery', () => {
   });
 
   it('defaults to the last 90 UTC days, today included', () => {
-    expect(query('view=events')).toEqual({ ok: true, view: 'events', from: '2026-08-14', to: '2026-11-11' });
+    expect(query('view=events')).toEqual({ ok: true, view: 'events', from: '2026-08-14', to: '2026-11-11', today: '2026-11-11' });
   });
 
   it('accepts an explicit inclusive range of one day', () => {
     expect(query('view=daily&from=2026-11-01&to=2026-11-01')).toEqual({
-      ok: true, view: 'daily', from: '2026-11-01', to: '2026-11-01',
+      ok: true, view: 'daily', from: '2026-11-01', to: '2026-11-01', today: '2026-11-11',
     });
   });
 

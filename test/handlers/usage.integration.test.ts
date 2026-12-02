@@ -18,6 +18,7 @@ const NEW_INSTALL_DAILY_CAP = 100;
 // Daily ceiling for each drop counter, plans/usage-dashboards.md (slice 2).
 const DROP_COUNTER_DAILY_CEILING = 10_000;
 import { getToday } from '../../src/utils/date';
+import { USAGE_EVENTS } from '../../src/schemas/request';
 
 // Midday UTC and mid-minute: far from the UTC day the budgets and counters
 // are keyed on, and from the minute edge the rate-limit tests depend on.
@@ -135,6 +136,27 @@ describe('POST /usage', () => {
       expect(response.status).toBe(204);
       expect(await response.text()).toBe('');
       expect(await usageCounts()).toEqual([{ event: 'suggestions_opened', count: 3 }]);
+    });
+
+    it('stores a row for each of the 32 events when one report carries them all', async () => {
+      const events = USAGE_EVENTS.map((name, i) => ({ name, count: i + 1 }));
+
+      const response = await postUsage({ body: JSON.stringify(buildBody({ events })) });
+
+      expect(response.status).toBe(204);
+      expect(await usageCounts()).toHaveLength(32);
+      expect(await usageCounts()).toEqual(
+        [...events].sort((a, b) => a.name.localeCompare(b.name)).map(({ name, count }) => ({ event: name, count })),
+      );
+    });
+
+    it.each([
+      'session_tracked', 'session_with_checkin', 'session_with_suggestions',
+      'checkin_tracked', 'checkin_delivered', 'checkin_attempt_failed', 'checkin_needs_review',
+    ])('stores %s', async (name) => {
+      await postUsage({ body: JSON.stringify(buildBody({ events: [{ name, count: 2 }] })) });
+
+      expect(await usageCounts()).toEqual([{ event: name, count: 2 }]);
     });
 
     it('returns 204 for a duplicate batch without counting it twice', async () => {

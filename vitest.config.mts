@@ -40,7 +40,7 @@ export default defineConfig({
 	test: {
 		testTimeout: 30000,
 		clearMocks: true,
-		provide: { queueConsumers: readQueueConsumers() },
+		provide: { queueConsumers: readQueueConsumers(), usageBench: process.env.USAGE_BENCH === '1' },
 		...(isGoldenContract
 			? { include: ['contract-test/**/*.contract.test.ts'] }
 			: { exclude: [...configDefaults.exclude, 'contract-test/**'] }),
