@@ -1,8 +1,10 @@
 # Plan: retention, ratios, per-session flags and check-in outcomes
 
-Status: draft 10, 2026-12-02; slices 1, 2, 4 and 6 implemented on branch
-`feat/usage-insights-retention`, not yet deployed; slices 3
-(dashboard), 5 (BeerSelector) and the rest of 7 (docs) are not started. Revised after eight adversarial reviews by
+Status: draft 10, 2026-12-02; slices 1, 2, 4 and 6 deployed on 2026-12-06
+(PR #107); slice 3 (dashboard) implemented the same day after an import
+trial (see Dashboard, "Import trial"); slice 5 (BeerSelector) is handed off
+in BeerSelector's `plans/handoff-usage-insights-events.md`; the rest of 7
+(docs) is not started. Revised after eight adversarial reviews by
 Codex; the eighth found no blocker or major issue
 (see Review history). Not approved. Retention in Grafana was decided on
 2026-11-30 (see Decisions made); the retention grain is still open.
@@ -892,7 +894,7 @@ A period that isn't eligible has no row; an eligible period nobody returned
 in has a row with `share` 0.
 
 The existing filters are Infinity target-level `filterExpression` values
-(`dashboards/usage.json:395–415`). The ratios query must **not** use one: the
+(the "App versions" and "Apple Intelligence status" panels). The ratios query must **not** use one: the
 second panel reads the first panel's result through Grafana's built-in
 "Dashboard" data source, which hands over the query result before the first
 panel's transformations only while that target's `withTransforms` is false
@@ -936,6 +938,41 @@ one eligible, that the row shows `cohort_installs` 2 and `eligible_installs`
 with no return shows 0%.
 
 No new alerts.
+
+### Import trial, 2026-12-06
+
+The dashboard was imported under a trial title and UID against production
+(18 installs, one app version) and checked in a browser.
+
+| Check | Result |
+|---|---|
+| Ratios shows only `all` rows, Ratios by app version only version rows | Pass: 13 rows each. Production has one version, so the split is confirmed for one version only |
+| One request to `view=ratios` feeds both panels | Pass |
+| A range starting 800 days back | All three new panels show an error, not an empty table |
+| Retention table with the share cell coloured | Pass |
+| A cohort of two installs with one eligible | **Open.** Production has no such cohort. The worker tests cover the figures, and the dashboard test pins each heading to its field |
+| Rows for at least two app versions | **Open.** Production has one version |
+| Each view timed once against production | Done through Grafana's data source proxy, three requests a view: every view answered in 283–346 ms. Recorded in `.claude/api-endpoints.md` |
+
+Slice 3's verification is incomplete until the two open rows are checked on
+the live dashboard. Nothing planned guarantees either: slice 5 needs no
+version bump, and an upgrade doesn't create a new install. They stay open
+until a selected range holds two reported version strings, and a cohort of
+two installs with one eligible. For that cohort, check all three things
+listed above: `cohort_installs` 2 with `eligible_installs` 1, no row for a
+period not yet eligible, and 0% for an eligible period with no return.
+
+Two things the trial changed, both now in the dashboard test:
+
+- The backend parser returns columns in alphabetical order, so each new
+  table ends with an "Organize fields" transformation that sets the order.
+- A column whose display text is "Value" is shown as the query letter ("A")
+  in the panel that reads another panel's query. The column is called
+  "Ratio value".
+
+The deployed privacy page was compared with the `ufobeer-site` checkout: the
+checkout is on an older branch (it still says 180 days where the live page
+says 2 years), and the sentences about sharing are the same in both.
 
 ## Slices (TDD, each one shippable)
 
@@ -1056,7 +1093,8 @@ the events.
   and BeerSelector's `Docs/USAGE-TELEMETRY.md:76–85` says it is never shared
   with third parties. Both were kept on 2026-11-10 because Grafana got only
   totals that couldn't be linked to anyone. The retention view weakens that
-  basis. See decision needed 1. The same decision is recorded in
+  basis. See Decisions made 5. The earlier decisions (the November wording
+  rationale and accepting single-install cohorts) are also recorded in
   `plans/usage-dashboards.md`, and the retention panel's description says
   that a cohort of one shows a single install's pattern.
 
@@ -1091,17 +1129,16 @@ the events.
    alone, and lowering the ingest cap. If traffic passes the budget the two
    views return an error until they are re-benchmarked at a larger size.
 
+5. **Public wording about sharing: kept as it is, for now (Pete,
+   2026-12-06).** The privacy page and the app doc keep "never sold or
+   shared". Considered and not chosen for now: adding "Aggregated counts,
+   with no install ID, are charted in a private Grafana Cloud dashboard",
+   which was the recommendation. "For now" is Pete's wording; revisit with
+   decision 1 when the app leaves beta.
+
 ## Decisions needed
 
-1. **Public wording about sharing (before the retention panel is enabled).**
-   Either keep "never sold or shared" as it is, on the view that aggregated
-   rows without an ID in a private dashboard are not sharing, or add a
-   sentence to the privacy page and the app doc, such as "Aggregated counts,
-   with no install ID, are charted in a private Grafana Cloud dashboard."
-   Recommendation: add the sentence. It is true today for the existing
-   panels as well, and it removes the dependence on cohorts being large.
-   Slice 3 also compares the deployed privacy page with the local copy.
-2. **Retention grain.** Weekly periods are proposed. If reporting turns out
+1. **Retention grain.** Weekly periods are proposed. If reporting turns out
    to be mostly fortnightly or monthly, a 28-day period reads better. It is
    one constant; decide after four weeks of weekly data.
 
@@ -1136,7 +1173,7 @@ revise before implementing. All eleven findings were accepted.
 | 5 | Benchmark stopped at the alert, and named an index the ratios query can't use | Query budget: dense-cap fixtures, per-view maximum range, one query for both ratio panels |
 | 6 | Retention query lost cohort size and mis-derived `k` | Part A query: totals before eligibility, integer `k`, left join |
 | 7 | No counting rule when the status update itself throws | Part D: attempt counted at catch entry, review counted after the update succeeds |
-| 8 | Accepting singleton cohorts conflicts with "never shared" wording | Privacy; decision needed 1 |
+| 8 | Accepting singleton cohorts conflicts with "never shared" wording | Privacy; Decisions made 5 (decision needed 1 at the time) |
 | 9 | More exact assertions would fail | Slices 1, 4 and 5 name them |
 | 10 | The reap check would stay green as events grow | Part E: envelope check and a reviewed literal |
 | 11 | "Higher version" had no numeric rule | Part B: numeric then raw-string tie-break |
@@ -1238,4 +1275,26 @@ edge cases Codex built. Three minor findings, all accepted.
 | 1 | The benchmark's stage counts assume (ratio, install) groups | Fixtures and benchmark now assert install rows |
 | 2 | A range of events no ratio uses costs more in the new shape | Query shape step 5: the per-install branches read only events some ratio uses |
 | 3 | No test showed that a version outside the top ten still counts in `all` | Added to the ratios tests |
+
+**Round 10, Codex, 2026-12-06, on PR #113 (slice 3), in a fresh session.**
+Verdict: changes needed. One major and six minor findings, all accepted.
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | Three slice 3 checks were open: two app versions, a part-eligible cohort, production timings | Timings done and recorded. The other two are marked open under "Import trial", to be checked when the slice 5 build is in use |
+| 2 | "Feature adoption" had no pointer to the Ratios panel | Added to its description |
+| 3 | The retention description left out distortions the plan assigns to it | Added: expired batches, reaped installs, invented installs, and that week 0 is the first report |
+| 4 | "Pooled over every install" was unclear on a version row, and "stay empty" was wrong | Both ratio descriptions reworded |
+| 5 | Swapped headings, a missing retention query, the share's unit and colour, the hidden Scope and the single-install note had no test | Tests compare each query's selector, heading and type, and assert the rest |
+| 6 | The tests checked only the first and last transformation, and not the version panel's own data source | Tests compare the whole transformation list and the panel's data source |
+| 7 | Stale references to "decision needed 1" | Corrected |
+
+**Round 11, Codex, 2026-12-06, on PR #113 after the round 10 changes, in a
+fresh session.** Verdict: approve with minor fixes; no import or render
+defect found. Three minor findings and two nits, all accepted: the "Feature
+adoption" pointer names the two denominators; the tests check each
+override's matcher, the table type and format, and the dash for a missing
+value; the two open checks no longer claim slice 5 will make them
+checkable; a line reference became panel names; the recorder-order caveat
+applies to the two session flags only.
 

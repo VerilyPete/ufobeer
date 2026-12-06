@@ -12,9 +12,9 @@ import alerts from '../../dashboards/usage-alerts.json';
 import { USAGE_REPORT_FIELDS } from '../../src/db/usage-report';
 import { USAGE_REPORT_VIEWS, type UsageReportView } from '../../src/handlers/reports';
 
-type Column = { selector: string; type: string };
+type Column = { selector: string; text?: string; type: string };
 type Param = { key: string; value: string };
-type Target = {
+type InfinityTarget = {
   datasource: { type: string; uid: string };
   type: string;
   source: string;
@@ -23,17 +23,34 @@ type Target = {
   url_options: { method: string; params: Param[] };
   columns: Column[];
   root_selector: string;
+  format?: string;
   filterExpression?: string;
 };
-type Panel = { title: string; targets?: Target[] };
+/** A panel reading another panel's query result through Grafana's built-in "Dashboard" data source. */
+type SharedQueryTarget = { datasource: { type: string; uid: string }; panelId: number; withTransforms?: boolean };
+type Target = InfinityTarget | SharedQueryTarget;
+type Override = { matcher: { id: string; options: string }; properties: { id: string; value: unknown }[] };
+type Panel = {
+  id: number;
+  title: string;
+  type?: string;
+  description?: string;
+  datasource?: { type: string; uid: string };
+  targets?: Target[];
+  transformations?: { id: string; options: unknown }[];
+  fieldConfig?: { overrides: Override[] };
+};
 
 const panels: readonly Panel[] = dashboard.panels;
-const targets = panels.flatMap((panel) => (panel.targets ?? []).map((target) => ({ panel: panel.title, target })));
+const allTargets = panels.flatMap((panel) => (panel.targets ?? []).map((target) => ({ panel: panel.title, target })));
+const isShared = (target: Target): target is SharedQueryTarget => 'panelId' in target;
+const targets = allTargets.flatMap(({ panel, target }) => (isShared(target) ? [] : [{ panel, target }]));
+const sharedTargets = allTargets.flatMap(({ panel, target }) => (isShared(target) ? [{ panel, target }] : []));
 
 const isView = (value: string | undefined): value is UsageReportView =>
   USAGE_REPORT_VIEWS.some((view) => view === value);
 
-const paramOf = (target: Target, key: string): string | undefined =>
+const paramOf = (target: InfinityTarget, key: string): string | undefined =>
   target.url_options.params.find((param) => param.key === key)?.value;
 
 describe('dashboards/usage.json', () => {
@@ -48,6 +65,9 @@ describe('dashboards/usage.json', () => {
       'Active installs and sessions',
       'Events per day',
       'Feature adoption',
+      'Repeat reporting by weekly cohort',
+      'Ratios',
+      'Ratios by app version',
       'App versions',
       'Apple Intelligence status',
       'Reports received and dropped',
@@ -90,6 +110,119 @@ describe('dashboards/usage.json', () => {
       expect(target.filterExpression).toBeUndefined();
     },
   );
+
+  const panelTitled = (title: string) => panels.find((panel) => panel.title === title);
+  const queriesOf = (title: string) => targets.filter(({ panel }) => panel === title).map(({ target }) => target);
+  const overrideOf = (title: string, field: string) => Object.fromEntries(
+    (panelTitled(title)?.fieldConfig?.overrides.find((override) => override.matcher.id === 'byName' && override.matcher.options === field)?.properties ?? [])
+      .map((property) => [property.id, property.value]),
+  );
+  // The backend parser returns columns in alphabetical order, so each table sets its own.
+  const inOrder = (names: readonly string[]) => ({
+    id: 'organize',
+    options: { indexByName: Object.fromEntries(names.map((name, index) => [name, index])) },
+  });
+
+  it.each(['Repeat reporting by weekly cohort', 'Ratios', 'Ratios by app version'])('%s is a table', (title) => {
+    expect(panelTitled(title)?.type).toBe('table');
+    expect(queriesOf(title).map((target) => target.format)).toEqual(queriesOf(title).map(() => 'table'));
+  });
+
+  describe('retention panel', () => {
+    const TITLE = 'Repeat reporting by weekly cohort';
+
+    it('asks for view=retention once and names each field for what it holds', () => {
+      const queries = queriesOf(TITLE);
+
+      expect(queries.map((target) => paramOf(target, 'view'))).toEqual(['retention']);
+      expect(queries[0]?.columns).toEqual([
+        { selector: 'cohort_week', text: 'Cohort week', type: 'string' },
+        { selector: 'weeks_since', text: 'Weeks since first report', type: 'number' },
+        { selector: 'cohort_installs', text: 'Cohort installs', type: 'number' },
+        { selector: 'eligible_installs', text: 'Eligible installs', type: 'number' },
+        { selector: 'retained_installs', text: 'Reported in the week', type: 'number' },
+        { selector: 'share', text: 'Share of eligible', type: 'number' },
+      ]);
+    });
+
+    it('puts the cohort first and the share last, and does nothing else to the rows', () => {
+      expect(panelTitled(TITLE)?.transformations).toEqual([inOrder([
+        'Cohort week', 'Weeks since first report', 'Cohort installs', 'Eligible installs', 'Reported in the week', 'Share of eligible',
+      ])]);
+    });
+
+    it('shows the share as a percentage in a coloured cell', () => {
+      expect(overrideOf(TITLE, 'Share of eligible')).toMatchObject({
+        unit: 'percentunit',
+        'custom.cellOptions': { type: 'color-background' },
+      });
+    });
+
+    it('says what a cohort of one install shows', () => {
+      expect(panelTitled(TITLE)?.description).toContain('A cohort of one install shows that single install\'s weekly pattern.');
+    });
+  });
+
+  describe('ratios panels', () => {
+    const DASHBOARD_SOURCE = { type: 'datasource', uid: '-- Dashboard --' };
+    const scopeFilter = (matcher: 'equal' | 'notEqual') => ({
+      id: 'filterByValue',
+      options: { type: 'include', match: 'any', filters: [{ fieldName: 'Scope', config: { id: matcher, options: { value: 'all' } } }] },
+    });
+    const order = inOrder(['Ratio', 'Scope', 'Ratio value', 'Numerator', 'Denominator', 'Installs', 'Installs with numerator']);
+
+    it('asks for view=ratios once, unfiltered, and names each field for what it holds', () => {
+      const ratiosTargets = targets.filter(({ target }) => paramOf(target, 'view') === 'ratios');
+
+      expect(ratiosTargets.map(({ panel }) => panel)).toEqual(['Ratios']);
+      // "Value" would be shown as the query letter in the panel that reads this panel's query.
+      expect(ratiosTargets[0]?.target.columns).toEqual([
+        { selector: 'ratio', text: 'Ratio', type: 'string' },
+        { selector: 'scope', text: 'Scope', type: 'string' },
+        { selector: 'value', text: 'Ratio value', type: 'number' },
+        { selector: 'numerator', text: 'Numerator', type: 'number' },
+        { selector: 'denominator', text: 'Denominator', type: 'number' },
+        { selector: 'installs', text: 'Installs', type: 'number' },
+        { selector: 'installs_with_numerator', text: 'Installs with numerator', type: 'number' },
+      ]);
+    });
+
+    it('feeds the version panel from the Ratios panel\'s query, before that panel\'s transformations', () => {
+      expect(panelTitled('Ratios by app version')?.datasource).toEqual(DASHBOARD_SOURCE);
+      expect(sharedTargets).toEqual([{
+        panel: 'Ratios by app version',
+        target: expect.objectContaining({ datasource: DASHBOARD_SOURCE, panelId: panelTitled('Ratios')?.id }),
+      }]);
+      expect(sharedTargets[0]?.target.withTransforms ?? false).toBe(false);
+    });
+
+    it('keeps only the overall rows in Ratios, then orders the columns', () => {
+      expect(panelTitled('Ratios')?.transformations).toEqual([scopeFilter('equal'), order]);
+    });
+
+    it('keeps only the version rows in Ratios by app version, then orders the columns', () => {
+      expect(panelTitled('Ratios by app version')?.transformations).toEqual([scopeFilter('notEqual'), order]);
+    });
+
+    it('hides Scope where every row is "all" and shows it where rows differ by version', () => {
+      expect(overrideOf('Ratios', 'Scope')).toEqual({ 'custom.hidden': true });
+      expect(overrideOf('Ratios by app version', 'Scope')).toEqual({});
+    });
+
+    it.each(['Ratios', 'Ratios by app version'])('%s shows a dash, not a number, where a ratio has no denominator', (title) => {
+      expect(overrideOf(title, 'Ratio value')).toEqual({ decimals: 2, noValue: '\u2014' });
+    });
+
+    it('points from Feature adoption to the ratios that pair the newer events with their own denominators', () => {
+      expect(panelTitled('Feature adoption')?.description).toContain(
+        'The Ratios panel divides the session flags by session_tracked and the check-in outcomes by checkin_tracked, counts that only the newer builds send.',
+      );
+    });
+  });
+
+  it('gives every panel its own ID', () => {
+    expect(new Set(panels.map((panel) => panel.id)).size).toBe(panels.length);
+  });
 
   it('carries no credential or header', () => {
     const text = JSON.stringify(dashboard);

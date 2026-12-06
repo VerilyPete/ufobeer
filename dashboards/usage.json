@@ -284,7 +284,7 @@
           ]
         }
       ],
-      "description": "Over the whole time range. Share is installs using the event out of all active installs. Uses per session divides the event count by the sessions of only the installs that used it; empty when they reported no sessions. That holds for the events only newer builds send too (session_tracked, the session_with_ flags and the checkin_ outcome events): they are divided by every session start of those installs, sessions from older builds included, so they read low after an upgrade.",
+      "description": "Over the whole time range. Share is installs using the event out of all active installs. Uses per session divides the event count by the sessions of only the installs that used it; empty when they reported no sessions. That holds for the events only newer builds send too (session_tracked, the session_with_ flags and the checkin_ outcome events): they are divided by every session start of those installs, sessions from older builds included, so they read low after an upgrade. The Ratios panel divides the session flags by session_tracked and the check-in outcomes by checkin_tracked, counts that only the newer builds send.",
       "fieldConfig": {
         "defaults": {},
         "overrides": [
@@ -346,12 +346,420 @@
       ]
     },
     {
+      "id": 8,
+      "title": "Repeat reporting by weekly cohort",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 10
+      },
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "${DS_UFOBEER}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "${DS_UFOBEER}"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "table",
+          "url": "",
+          "root_selector": "",
+          "url_options": {
+            "method": "GET",
+            "data": "",
+            "params": [
+              {
+                "key": "view",
+                "value": "retention"
+              },
+              {
+                "key": "from",
+                "value": "${__from}"
+              },
+              {
+                "key": "to",
+                "value": "${__to}"
+              }
+            ]
+          },
+          "columns": [
+            {
+              "selector": "cohort_week",
+              "text": "Cohort week",
+              "type": "string"
+            },
+            {
+              "selector": "weeks_since",
+              "text": "Weeks since first report",
+              "type": "number"
+            },
+            {
+              "selector": "cohort_installs",
+              "text": "Cohort installs",
+              "type": "number"
+            },
+            {
+              "selector": "eligible_installs",
+              "text": "Eligible installs",
+              "type": "number"
+            },
+            {
+              "selector": "retained_installs",
+              "text": "Reported in the week",
+              "type": "number"
+            },
+            {
+              "selector": "share",
+              "text": "Share of eligible",
+              "type": "number"
+            }
+          ]
+        }
+      ],
+      "description": "Installs first seen in the time range, grouped by the Monday (UTC) of their first week. Each row is one 7-day period counted from each install's own first report, shown only once that period is complete for at least one install; Eligible installs is how many of the cohort have completed it. Week 0 contains the first report itself, so it is always 100% of the eligible installs; from week 1 on, a row shows reporting again, and a period nobody reported in shows 0%. This is reporting again, not visiting again: days are the days the server received a report, so a late or offline report shifts or merges weeks. A day lost to an ingest cap looks like absence, and so does a batch that expired on the device, which no drop counter records. A reinstall is a new install, and so is an install that reports again after its history was deleted (2 years of silence). Invented install IDs form cohorts that never return. Cohorts at the edges of the time range are partial. Saucer visits are often less than weekly, so read along a cohort's rows, not one cell. A cohort of one install shows that single install's weekly pattern.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Share of eligible"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 1
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 0.25
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 0.5
+                    },
+                    {
+                      "color": "green",
+                      "value": 0.75
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "sortBy": [
+          {
+            "displayName": "Cohort week",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "Cohort week": 0,
+              "Weeks since first report": 1,
+              "Cohort installs": 2,
+              "Eligible installs": 3,
+              "Reported in the week": 4,
+              "Share of eligible": 5
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Ratios",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 24,
+        "h": 12
+      },
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "${DS_UFOBEER}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "${DS_UFOBEER}"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "table",
+          "url": "",
+          "root_selector": "",
+          "url_options": {
+            "method": "GET",
+            "data": "",
+            "params": [
+              {
+                "key": "view",
+                "value": "ratios"
+              },
+              {
+                "key": "from",
+                "value": "${__from}"
+              },
+              {
+                "key": "to",
+                "value": "${__to}"
+              }
+            ]
+          },
+          "columns": [
+            {
+              "selector": "ratio",
+              "text": "Ratio",
+              "type": "string"
+            },
+            {
+              "selector": "scope",
+              "text": "Scope",
+              "type": "string"
+            },
+            {
+              "selector": "value",
+              "text": "Ratio value",
+              "type": "number"
+            },
+            {
+              "selector": "numerator",
+              "text": "Numerator",
+              "type": "number"
+            },
+            {
+              "selector": "denominator",
+              "text": "Denominator",
+              "type": "number"
+            },
+            {
+              "selector": "installs",
+              "text": "Installs",
+              "type": "number"
+            },
+            {
+              "selector": "installs_with_numerator",
+              "text": "Installs with numerator",
+              "type": "number"
+            }
+          ]
+        }
+      ],
+      "description": "All installs, each install's counts summed across its app versions. Each ratio divides two totals received in the time range: a rate for the range, not a probability for one action, and a numerator can arrive in the range while its denominator arrived before it. Only ai_fallback_share_of_published is bounded at 1. Installs is installs with a denominator count; Installs with numerator is how many of those also have a numerator count, so one heavy install can't pass for a broad pattern. The two session flag ratios follow the order the app recorded events in, not the session a tap belonged to. Until an app build sends session_tracked and checkin_tracked, the ratios over them show zero counts and a dash for the value. Counts are unverified.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Ratio value"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "noValue",
+                "value": "—"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Scope"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          }
+        ]
+      },
+      "options": {},
+      "transformations": [
+        {
+          "id": "filterByValue",
+          "options": {
+            "type": "include",
+            "match": "any",
+            "filters": [
+              {
+                "fieldName": "Scope",
+                "config": {
+                  "id": "equal",
+                  "options": {
+                    "value": "all"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "Ratio": 0,
+              "Scope": 1,
+              "Ratio value": 2,
+              "Numerator": 3,
+              "Denominator": 4,
+              "Installs": 5,
+              "Installs with numerator": 6
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Ratios by app version",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 39,
+        "w": 24,
+        "h": 12
+      },
+      "datasource": {
+        "type": "datasource",
+        "uid": "-- Dashboard --"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "datasource",
+            "uid": "-- Dashboard --"
+          },
+          "panelId": 9,
+          "withTransforms": false
+        }
+      ],
+      "description": "The same ratios for the ten app versions with the most installs in the time range. A row counts only what installs sent under that version: an install that upgraded appears under each of its versions with that version's counts, so the versions don't add up to the overall install figures. Each ratio divides two totals received in the time range: a rate for the range, not a probability for one action, and a numerator can arrive in the range while its denominator arrived before it. Only ai_fallback_share_of_published is bounded at 1. Installs is installs with a denominator count; Installs with numerator is how many of those also have a numerator count, so one heavy install can't pass for a broad pattern. The two session flag ratios follow the order the app recorded events in, not the session a tap belonged to. Until an app build sends session_tracked and checkin_tracked, the ratios over them show zero counts and a dash for the value. Counts are unverified.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Ratio value"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "noValue",
+                "value": "—"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "sortBy": [
+          {
+            "displayName": "Ratio",
+            "desc": false
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "filterByValue",
+          "options": {
+            "type": "include",
+            "match": "any",
+            "filters": [
+              {
+                "fieldName": "Scope",
+                "config": {
+                  "id": "notEqual",
+                  "options": {
+                    "value": "all"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "Ratio": 0,
+              "Scope": 1,
+              "Ratio value": 2,
+              "Numerator": 3,
+              "Denominator": 4,
+              "Installs": 5,
+              "Installs with numerator": 6
+            }
+          }
+        }
+      ]
+    },
+    {
       "id": 4,
       "title": "App versions",
       "type": "timeseries",
       "gridPos": {
         "x": 0,
-        "y": 17,
+        "y": 51,
         "w": 12,
         "h": 8
       },
@@ -455,7 +863,7 @@
       "type": "timeseries",
       "gridPos": {
         "x": 12,
-        "y": 17,
+        "y": 51,
         "w": 12,
         "h": 8
       },
@@ -559,7 +967,7 @@
       "type": "timeseries",
       "gridPos": {
         "x": 0,
-        "y": 25,
+        "y": 59,
         "w": 12,
         "h": 8
       },
@@ -659,7 +1067,7 @@
       "type": "timeseries",
       "gridPos": {
         "x": 12,
-        "y": 25,
+        "y": 59,
         "w": 12,
         "h": 8
       },

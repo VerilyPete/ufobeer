@@ -161,6 +161,23 @@ only `ai_fallback_share_of_published` is bounded at 1. Both are refused when
 the range holds more than 50,000 `usage_daily` rows
 (`USAGE_REPORT_ROW_BUDGET`), the size they were benchmarked at.
 
+Timed against production on 2026-12-06 (18 installs, a 30-day range), three
+requests per view, from a browser through Grafana's data source proxy, so
+each figure includes Grafana's own hop:
+
+| View | Round trip |
+|---|---|
+| `daily` | 288–340 ms |
+| `events` | 283–346 ms |
+| `adoption` | 284–341 ms |
+| `breakdown` | 307–321 ms |
+| `retention` | 296–346 ms |
+| `ratios` | 296–324 ms |
+
+At this size the views can't be told apart; the time is mostly the two
+network hops. The 50,000-row figures are in `plans/usage-insights.md`
+(Measured).
+
 **Responses:** `200` with a JSON array of flat rows and `Cache-Control:
 no-store`; `400` with
 `{"error": "Invalid report query", "detail": ...}`, or for `retention` and
