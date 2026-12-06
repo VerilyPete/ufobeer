@@ -3,8 +3,8 @@
 Status: draft 10, 2026-12-02; slices 1, 2, 4 and 6 deployed on 2026-12-06
 (PR #107); slice 3 (dashboard) implemented the same day after an import
 trial (see Dashboard, "Import trial"); slice 5 (BeerSelector) is handed off
-in BeerSelector's `plans/handoff-usage-insights-events.md`; the rest of 7
-(docs) is not started. Revised after eight adversarial reviews by
+in BeerSelector's `plans/handoff-usage-insights-events.md`; slice 7 (docs)
+was finished on 2026-12-06. Revised after eight adversarial reviews by
 Codex; the eighth found no blocker or major issue
 (see Review history). Not approved. Retention in Grafana was decided on
 2026-11-30 (see Decisions made); the retention grain is still open.
@@ -135,9 +135,9 @@ keep their Monday label; the panel description says edge cohorts are partial.
 
 ### Clock
 
-The route calls `parseUsageReportQuery(url.searchParams, Date.now())` and the
-parser throws `today` away (`src/index.ts:299`, `src/handlers/reports.ts:66`).
-Slice 1 takes one instant per request: the parser returns `today` in its `ok`
+Before slice 1, the route called `parseUsageReportQuery(url.searchParams,
+Date.now())` and the parser threw `today` away. Slice 1 takes one instant per
+request: the parser returns `today` in its `ok`
 result, `readUsageReport` passes it on, and every reader receives
 `{ from, to, today }`. The four existing readers ignore `today`.
 
@@ -1297,4 +1297,40 @@ override's matcher, the table type and format, and the dash for a missing
 value; the two open checks no longer claim slice 5 will make them
 checkable; a line reference became panel names; the recorder-order caveat
 applies to the two session flags only.
+
+**Round 12, Codex, 2026-12-06, on the slice 7 documentation before it was
+committed, in a fresh session.** Verdict: changes needed. Two major and
+seven minor findings and one nit, all accepted.
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | "How often one event follows another" claims a sequence the ratios can't show | Both docs say the two sides are summed separately |
+| 2 | Late and lost reports were said always to look like leaving | The retention guide lists each case and its direction |
+| 3 to 7 | Failed attempts, session flags, version rows, cohort steps and the fallback bound were each stated too simply | Reworded in "Reading each ratio" and "Reading the retention table" |
+| 8 | The health warning was said to come before a refusal | It says the warning is sampled daily on one range |
+| 9 | "About 80 days" to the row alert, and "today"/"proposed" cap labels, were out of date | 63 days; the old table is dated |
+| 10 | Part A still said the parser throws `today` away | Past tense |
+
+**Round 13, Codex, 2026-12-06, on the revised slice 7 documentation, in a
+fresh session.** Verdict: changes needed. One major finding, from a
+sentence added in response to round 12: it said recorder order "never adds
+a flag", which Part C's own A/B example contradicts. Now the flag rows say a
+flag can land on the wrong session in either direction and that the only
+guarantee is at most one flag of each type per recorded session. Four minor findings and a nit,
+all accepted: a lost report hides a return only when it was the only one in
+the period; outcome counts can be lost in both directions; `share` in the
+adoption view is labelled as such; the monitoring section lists the
+report-budget warning and a query for it; version install counts are
+"unsafe to add", not always unequal.
+
+**Round 14, Codex, 2026-12-06, on the slice 7 documentation after round
+13, in a fresh session.** Verdict: changes needed, with the figures, the 13
+ratio definitions and the slice's coverage confirmed. Four findings to fix
+before merging and three refinements, all applied and not re-reviewed: the
+ways a report is lost are examples and include the kill switch and
+all-dropped reports; a late first report changes the cohort only across a
+Monday; failed attempts and review endings are not subsets of each other;
+the cap alert means a cap was reached, not that posts were lost; a stale
+"nothing alerts on a cap" sentence; the retention quotient spelled out;
+"at most one flag of each type".
 
