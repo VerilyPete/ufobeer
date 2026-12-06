@@ -284,7 +284,7 @@
           ]
         }
       ],
-      "description": "Over the whole time range. Share is installs using the event out of all active installs. Uses per session divides the event count by the sessions of only the installs that used it; empty when they reported no sessions. That holds for the events only newer builds send too (session_tracked, the session_with_ flags and the checkin_ outcome events): they are divided by every session start of those installs, sessions from older builds included, so they read low after an upgrade. For those events, the Ratios panel divides each by a count that only the newer builds send.",
+      "description": "Over the whole time range. Share is installs using the event out of all active installs. Uses per session divides the event count by the sessions of only the installs that used it; empty when they reported no sessions. That holds for the events only newer builds send too (session_tracked, the session_with_ flags and the checkin_ outcome events): they are divided by every session start of those installs, sessions from older builds included, so they read low after an upgrade. The Ratios panel divides the session flags by session_tracked and the check-in outcomes by checkin_tracked, counts that only the newer builds send.",
       "fieldConfig": {
         "defaults": {},
         "overrides": [
@@ -593,7 +593,7 @@
           ]
         }
       ],
-      "description": "All installs, each install's counts summed across its app versions. Each ratio divides two totals received in the time range: a rate for the range, not a probability for one action, and a numerator can arrive in the range while its denominator arrived before it. Only ai_fallback_share_of_published is bounded at 1. Installs is installs with a denominator count; Installs with numerator is how many of those also have a numerator count, so one heavy install can't pass for a broad pattern. The session and check-in flag ratios follow the order the app recorded events in. Until an app build sends session_tracked and checkin_tracked, the ratios over them show zero counts and a dash for the value. Counts are unverified.",
+      "description": "All installs, each install's counts summed across its app versions. Each ratio divides two totals received in the time range: a rate for the range, not a probability for one action, and a numerator can arrive in the range while its denominator arrived before it. Only ai_fallback_share_of_published is bounded at 1. Installs is installs with a denominator count; Installs with numerator is how many of those also have a numerator count, so one heavy install can't pass for a broad pattern. The two session flag ratios follow the order the app recorded events in, not the session a tap belonged to. Until an app build sends session_tracked and checkin_tracked, the ratios over them show zero counts and a dash for the value. Counts are unverified.",
       "fieldConfig": {
         "defaults": {},
         "overrides": [
@@ -688,7 +688,7 @@
           "withTransforms": false
         }
       ],
-      "description": "The same ratios for the ten app versions with the most installs in the time range. A row counts only what installs sent under that version: an install that upgraded appears under each of its versions with that version's counts, so the versions don't add up to the overall install figures. Each ratio divides two totals received in the time range: a rate for the range, not a probability for one action, and a numerator can arrive in the range while its denominator arrived before it. Only ai_fallback_share_of_published is bounded at 1. Installs is installs with a denominator count; Installs with numerator is how many of those also have a numerator count, so one heavy install can't pass for a broad pattern. The session and check-in flag ratios follow the order the app recorded events in. Until an app build sends session_tracked and checkin_tracked, the ratios over them show zero counts and a dash for the value. Counts are unverified.",
+      "description": "The same ratios for the ten app versions with the most installs in the time range. A row counts only what installs sent under that version: an install that upgraded appears under each of its versions with that version's counts, so the versions don't add up to the overall install figures. Each ratio divides two totals received in the time range: a rate for the range, not a probability for one action, and a numerator can arrive in the range while its denominator arrived before it. Only ai_fallback_share_of_published is bounded at 1. Installs is installs with a denominator count; Installs with numerator is how many of those also have a numerator count, so one heavy install can't pass for a broad pattern. The two session flag ratios follow the order the app recorded events in, not the session a tap belonged to. Until an app build sends session_tracked and checkin_tracked, the ratios over them show zero counts and a dash for the value. Counts are unverified.",
       "fieldConfig": {
         "defaults": {},
         "overrides": [

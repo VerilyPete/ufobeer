@@ -23,6 +23,7 @@ type InfinityTarget = {
   url_options: { method: string; params: Param[] };
   columns: Column[];
   root_selector: string;
+  format?: string;
   filterExpression?: string;
 };
 /** A panel reading another panel's query result through Grafana's built-in "Dashboard" data source. */
@@ -32,6 +33,7 @@ type Override = { matcher: { id: string; options: string }; properties: { id: st
 type Panel = {
   id: number;
   title: string;
+  type?: string;
   description?: string;
   datasource?: { type: string; uid: string };
   targets?: Target[];
@@ -112,13 +114,18 @@ describe('dashboards/usage.json', () => {
   const panelTitled = (title: string) => panels.find((panel) => panel.title === title);
   const queriesOf = (title: string) => targets.filter(({ panel }) => panel === title).map(({ target }) => target);
   const overrideOf = (title: string, field: string) => Object.fromEntries(
-    (panelTitled(title)?.fieldConfig?.overrides.find((override) => override.matcher.options === field)?.properties ?? [])
+    (panelTitled(title)?.fieldConfig?.overrides.find((override) => override.matcher.id === 'byName' && override.matcher.options === field)?.properties ?? [])
       .map((property) => [property.id, property.value]),
   );
   // The backend parser returns columns in alphabetical order, so each table sets its own.
   const inOrder = (names: readonly string[]) => ({
     id: 'organize',
     options: { indexByName: Object.fromEntries(names.map((name, index) => [name, index])) },
+  });
+
+  it.each(['Repeat reporting by weekly cohort', 'Ratios', 'Ratios by app version'])('%s is a table', (title) => {
+    expect(panelTitled(title)?.type).toBe('table');
+    expect(queriesOf(title).map((target) => target.format)).toEqual(queriesOf(title).map(() => 'table'));
   });
 
   describe('retention panel', () => {
@@ -202,8 +209,14 @@ describe('dashboards/usage.json', () => {
       expect(overrideOf('Ratios by app version', 'Scope')).toEqual({});
     });
 
+    it.each(['Ratios', 'Ratios by app version'])('%s shows a dash, not a number, where a ratio has no denominator', (title) => {
+      expect(overrideOf(title, 'Ratio value')).toEqual({ decimals: 2, noValue: '\u2014' });
+    });
+
     it('points from Feature adoption to the ratios that pair the newer events with their own denominators', () => {
-      expect(panelTitled('Feature adoption')?.description).toContain('the Ratios panel');
+      expect(panelTitled('Feature adoption')?.description).toContain(
+        'The Ratios panel divides the session flags by session_tracked and the check-in outcomes by checkin_tracked, counts that only the newer builds send.',
+      );
     });
   });
 

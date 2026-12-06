@@ -894,7 +894,7 @@ A period that isn't eligible has no row; an eligible period nobody returned
 in has a row with `share` 0.
 
 The existing filters are Infinity target-level `filterExpression` values
-(`dashboards/usage.json:395–415`). The ratios query must **not** use one: the
+(the "App versions" and "Apple Intelligence status" panels). The ratios query must **not** use one: the
 second panel reads the first panel's result through Grafana's built-in
 "Dashboard" data source, which hands over the query result before the first
 panel's transformations only while that target's `withTransforms` is false
@@ -955,9 +955,12 @@ The dashboard was imported under a trial title and UID against production
 | Each view timed once against production | Done through Grafana's data source proxy, three requests a view: every view answered in 283–346 ms. Recorded in `.claude/api-endpoints.md` |
 
 Slice 3's verification is incomplete until the two open rows are checked on
-the live dashboard. Both become checkable when the build from slice 5 is in
-use: it adds a second app version, and new installs arriving through a week
-give a cohort with some installs not yet eligible.
+the live dashboard. Nothing planned guarantees either: slice 5 needs no
+version bump, and an upgrade doesn't create a new install. They stay open
+until a selected range holds two reported version strings, and a cohort of
+two installs with one eligible. For that cohort, check all three things
+listed above: `cohort_installs` 2 with `eligible_installs` 1, no row for a
+period not yet eligible, and 0% for an eligible period with no return.
 
 Two things the trial changed, both now in the dashboard test:
 
@@ -1285,4 +1288,13 @@ Verdict: changes needed. One major and six minor findings, all accepted.
 | 5 | Swapped headings, a missing retention query, the share's unit and colour, the hidden Scope and the single-install note had no test | Tests compare each query's selector, heading and type, and assert the rest |
 | 6 | The tests checked only the first and last transformation, and not the version panel's own data source | Tests compare the whole transformation list and the panel's data source |
 | 7 | Stale references to "decision needed 1" | Corrected |
+
+**Round 11, Codex, 2026-12-06, on PR #113 after the round 10 changes, in a
+fresh session.** Verdict: approve with minor fixes; no import or render
+defect found. Three minor findings and two nits, all accepted: the "Feature
+adoption" pointer names the two denominators; the tests check each
+override's matcher, the table type and format, and the dash for a missing
+value; the two open checks no longer claim slice 5 will make them
+checkable; a line reference became panel names; the recorder-order caveat
+applies to the two session flags only.
 
