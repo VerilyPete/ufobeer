@@ -1,8 +1,10 @@
 # Plan: retention, ratios, per-session flags and check-in outcomes
 
-Status: draft 10, 2026-12-02; slices 1, 2, 4 and 6 implemented on branch
-`feat/usage-insights-retention`, not yet deployed; slices 3
-(dashboard), 5 (BeerSelector) and the rest of 7 (docs) are not started. Revised after eight adversarial reviews by
+Status: draft 10, 2026-12-02; slices 1, 2, 4 and 6 deployed on 2026-12-06
+(PR #107); slice 3 (dashboard) implemented the same day after an import
+trial (see Dashboard, "Import trial"); slice 5 (BeerSelector) is handed off
+in BeerSelector's `plans/handoff-usage-insights-events.md`; the rest of 7
+(docs) is not started. Revised after eight adversarial reviews by
 Codex; the eighth found no blocker or major issue
 (see Review history). Not approved. Retention in Grafana was decided on
 2026-11-30 (see Decisions made); the retention grain is still open.
@@ -937,6 +939,32 @@ with no return shows 0%.
 
 No new alerts.
 
+### Import trial, 2026-12-06
+
+The dashboard was imported under a trial title and UID against production
+(18 installs, one app version) and checked in a browser.
+
+| Check | Result |
+|---|---|
+| Ratios shows only `all` rows, Ratios by app version only version rows | Pass: 13 rows each. Production has one version, so the split is confirmed for one version only |
+| One request to `view=ratios` feeds both panels | Pass |
+| A range starting 800 days back | All three new panels show an error, not an empty table |
+| Retention table with the share cell coloured | Pass |
+| A cohort of two installs with one eligible | Not checked: production has no such cohort. Covered by the worker tests |
+| Each view timed once against production | Not done |
+
+Two things the trial changed, both now in the dashboard test:
+
+- The backend parser returns columns in alphabetical order, so each new
+  table ends with an "Organize fields" transformation that sets the order.
+- A column whose display text is "Value" is shown as the query letter ("A")
+  in the panel that reads another panel's query. The column is called
+  "Ratio value".
+
+The deployed privacy page was compared with the `ufobeer-site` checkout: the
+checkout is on an older branch (it still says 180 days where the live page
+says 2 years), and the sentences about sharing are the same in both.
+
 ## Slices (TDD, each one shippable)
 
 Worker slices are in this repository; slice 5 is in BeerSelector.
@@ -1056,7 +1084,7 @@ the events.
   and BeerSelector's `Docs/USAGE-TELEMETRY.md:76–85` says it is never shared
   with third parties. Both were kept on 2026-11-10 because Grafana got only
   totals that couldn't be linked to anyone. The retention view weakens that
-  basis. See decision needed 1. The same decision is recorded in
+  basis. See Decisions made 5. The same decision is recorded in
   `plans/usage-dashboards.md`, and the retention panel's description says
   that a cohort of one shows a single install's pattern.
 
@@ -1091,17 +1119,16 @@ the events.
    alone, and lowering the ingest cap. If traffic passes the budget the two
    views return an error until they are re-benchmarked at a larger size.
 
+5. **Public wording about sharing: kept as it is, for now (Pete,
+   2026-12-06).** The privacy page and the app doc keep "never sold or
+   shared". Considered and not chosen for now: adding "Aggregated counts,
+   with no install ID, are charted in a private Grafana Cloud dashboard",
+   which was the recommendation. "For now" is Pete's wording; revisit with
+   decision 1 when the app leaves beta.
+
 ## Decisions needed
 
-1. **Public wording about sharing (before the retention panel is enabled).**
-   Either keep "never sold or shared" as it is, on the view that aggregated
-   rows without an ID in a private dashboard are not sharing, or add a
-   sentence to the privacy page and the app doc, such as "Aggregated counts,
-   with no install ID, are charted in a private Grafana Cloud dashboard."
-   Recommendation: add the sentence. It is true today for the existing
-   panels as well, and it removes the dependence on cohorts being large.
-   Slice 3 also compares the deployed privacy page with the local copy.
-2. **Retention grain.** Weekly periods are proposed. If reporting turns out
+1. **Retention grain.** Weekly periods are proposed. If reporting turns out
    to be mostly fortnightly or monthly, a 28-day period reads better. It is
    one constant; decide after four weeks of weekly data.
 

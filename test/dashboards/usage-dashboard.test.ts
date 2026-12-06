@@ -14,7 +14,7 @@ import { USAGE_REPORT_VIEWS, type UsageReportView } from '../../src/handlers/rep
 
 type Column = { selector: string; type: string };
 type Param = { key: string; value: string };
-type Target = {
+type InfinityTarget = {
   datasource: { type: string; uid: string };
   type: string;
   source: string;
@@ -25,15 +25,21 @@ type Target = {
   root_selector: string;
   filterExpression?: string;
 };
-type Panel = { title: string; targets?: Target[] };
+/** A panel reading another panel's query result through Grafana's built-in "Dashboard" data source. */
+type SharedQueryTarget = { datasource: { type: string; uid: string }; panelId: number; withTransforms?: boolean };
+type Target = InfinityTarget | SharedQueryTarget;
+type Panel = { id: number; title: string; targets?: Target[]; transformations?: { id: string; options: unknown }[] };
 
 const panels: readonly Panel[] = dashboard.panels;
-const targets = panels.flatMap((panel) => (panel.targets ?? []).map((target) => ({ panel: panel.title, target })));
+const allTargets = panels.flatMap((panel) => (panel.targets ?? []).map((target) => ({ panel: panel.title, target })));
+const isShared = (target: Target): target is SharedQueryTarget => 'panelId' in target;
+const targets = allTargets.flatMap(({ panel, target }) => (isShared(target) ? [] : [{ panel, target }]));
+const sharedTargets = allTargets.flatMap(({ panel, target }) => (isShared(target) ? [{ panel, target }] : []));
 
 const isView = (value: string | undefined): value is UsageReportView =>
   USAGE_REPORT_VIEWS.some((view) => view === value);
 
-const paramOf = (target: Target, key: string): string | undefined =>
+const paramOf = (target: InfinityTarget, key: string): string | undefined =>
   target.url_options.params.find((param) => param.key === key)?.value;
 
 describe('dashboards/usage.json', () => {
@@ -48,6 +54,9 @@ describe('dashboards/usage.json', () => {
       'Active installs and sessions',
       'Events per day',
       'Feature adoption',
+      'Repeat reporting by weekly cohort',
+      'Ratios',
+      'Ratios by app version',
       'App versions',
       'Apple Intelligence status',
       'Reports received and dropped',
@@ -90,6 +99,69 @@ describe('dashboards/usage.json', () => {
       expect(target.filterExpression).toBeUndefined();
     },
   );
+
+  describe('ratios panels', () => {
+    const panelTitled = (title: string) => panels.find((panel) => panel.title === title);
+    const scopeFilter = (matcher: 'equal' | 'notEqual') => [{
+      id: 'filterByValue',
+      options: { type: 'include', match: 'any', filters: [{ fieldName: 'Scope', config: { id: matcher, options: { value: 'all' } } }] },
+    }];
+
+    it('asks for view=ratios once, unfiltered, selecting scope under the name the filters use', () => {
+      const ratiosTargets = targets.filter(({ target }) => paramOf(target, 'view') === 'ratios');
+
+      expect(ratiosTargets.map(({ panel }) => panel)).toEqual(['Ratios']);
+      expect(ratiosTargets[0]?.target.columns).toContainEqual({ selector: 'scope', text: 'Scope', type: 'string' });
+    });
+
+    it('feeds the version panel from the Ratios panel\'s query, before that panel\'s transformations', () => {
+      expect(sharedTargets).toEqual([{
+        panel: 'Ratios by app version',
+        target: expect.objectContaining({
+          datasource: { type: 'datasource', uid: '-- Dashboard --' },
+          panelId: panelTitled('Ratios')?.id,
+        }),
+      }]);
+      expect(sharedTargets[0]?.target.withTransforms ?? false).toBe(false);
+    });
+
+    it('keeps the overall rows in Ratios and the version rows in Ratios by app version', () => {
+      expect(panelTitled('Ratios')?.transformations?.slice(0, 1)).toEqual(scopeFilter('equal'));
+      expect(panelTitled('Ratios by app version')?.transformations?.slice(0, 1)).toEqual(scopeFilter('notEqual'));
+    });
+  });
+
+  describe('column order', () => {
+    // The backend parser returns columns in alphabetical order, so each table sets its own.
+    const orderOf = (title: string) => panels.find((panel) => panel.title === title)?.transformations?.at(-1);
+    const inOrder = (names: readonly string[]) => ({
+      id: 'organize',
+      options: { indexByName: Object.fromEntries(names.map((name, index) => [name, index])) },
+    });
+
+    it('puts the cohort first and the share last in the retention table', () => {
+      expect(orderOf('Repeat reporting by weekly cohort')).toEqual(inOrder([
+        'Cohort week', 'Weeks since first report', 'Cohort installs', 'Eligible installs', 'Reported in the week', 'Share of eligible',
+      ]));
+    });
+
+    it('puts the ratio and its value first in both ratios tables', () => {
+      const order = inOrder(['Ratio', 'Scope', 'Ratio value', 'Numerator', 'Denominator', 'Installs', 'Installs with numerator']);
+
+      expect(orderOf('Ratios')).toEqual(order);
+      expect(orderOf('Ratios by app version')).toEqual(order);
+    });
+
+    it('does not call the ratio\'s value "Value", which Grafana shows as the query letter in a panel reading another panel\'s query', () => {
+      const ratiosTarget = targets.find(({ target }) => paramOf(target, 'view') === 'ratios')?.target;
+
+      expect(ratiosTarget?.columns).toContainEqual({ selector: 'value', text: 'Ratio value', type: 'number' });
+    });
+  });
+
+  it('gives every panel its own ID', () => {
+    expect(new Set(panels.map((panel) => panel.id)).size).toBe(panels.length);
+  });
 
   it('carries no credential or header', () => {
     const text = JSON.stringify(dashboard);

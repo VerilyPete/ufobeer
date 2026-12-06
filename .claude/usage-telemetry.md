@@ -288,3 +288,29 @@ SQL written by
 (each batch in `bench.json` is run with `wrangler d1 execute --remote
 --command`). Leave about 10 s between hosted runs: back-to-back runs were
 refused with D1 error 7429 (overloaded).
+
+### What Grafana receives
+
+Grafana Cloud reads `/reports/usage` and so holds, for as long as it caches
+a panel, the rows of each view:
+
+| View | Fields |
+|---|---|
+| `daily` | day, active and new installs, sessions, posts, drop counters |
+| `events` | day, event, count, installs |
+| `adoption` | event, installs using it, active installs, share, uses per session |
+| `breakdown` | day, dimension (app version, AI status, OS major), value, active installs |
+| `retention` | cohort week, weeks since first report, cohort, eligible and retained installs, share |
+| `ratios` | ratio, scope (`all` or an app version), numerator, denominator, value, two install counts |
+
+None is an install ID, and no response from the endpoint contains one.
+
+Retention is the one view that follows a group over time. A cohort with
+one eligible install shows that install's week-by-week reporting, and a
+narrow time range can single out one first day inside a larger cohort.
+Someone who already knows which tester is the only install in a cohort can
+read that tester's weekly pattern from it. Pete accepted this on 2026-11-30
+(`plans/usage-insights.md`, Decisions made 1); the panel description says
+it. This is separate from the App Store data category, which doesn't
+change.
+
