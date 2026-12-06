@@ -55,6 +55,13 @@ are chosen by the client, so a flood can invent IDs and reuse them on later
 days; retention can't tell those apart from real installs. The post cap is the
 bound that holds.
 
+The table and the projections below are as first written in November
+2026, when the cap was 2,000 posts, 500 was the proposal and there were 25
+events. The cap is now 500 (`USAGE_POST_DAILY_CAP`). Since 2026-12-06 there are 32 events, so the
+worst case is 16,000 rows a day and 11.7 million in 730 days, and a flood
+at the cap reaches the 1,000,000-row alert in about 63 days, not 80;
+`src/constants.ts` has the current figures.
+
 | Post cap | Worst rows/day (× 25 events) | Worst rows in 730 days |
 |---|---|---|
 | 2,000 (today) | 50,000 | 36.5 million, too close to D1's 10 GB limit |
@@ -66,7 +73,9 @@ per row (table plus both indexes) on a seeded copy to turn the row bound into a
 size bound. Each install posts a few times a day (session start and background
 flushes), so 500 is far above beta traffic.
 
-Nothing alerts on a cap today. A capped post logs at `console.log` level and
+When this was written, nothing alerted on a cap (the daily health check
+in `src/db/usage.ts` now alerts when the previous UTC day reached either
+cap). A capped post logs at `console.log` level and
 goes to Analytics Engine (`src/handlers/usage.ts:64`), and it still returns
 204, so the error-alerts tail worker (`workers/error-alerts/src/filter.ts:3`)
 never sees it. Slice 1 lowers the caps, so it must also add the alert: the
@@ -150,6 +159,31 @@ day). Otherwise the `posts` history starts with a gap.
 | `events` | `day, event, count, installs` | Feature use over time |
 | `adoption` | `event, installs_using, active_installs, share, avg_per_session` over the range | Where to focus |
 | `breakdown` | `day, dimension, value, active_installs` with `dimension` one of `app_version`, `ai_status`, `os_major` | Version rollout; Apple Intelligence fallbacks |
+| `retention` | `cohort_week, weeks_since, cohort_installs, eligible_installs, retained_installs, share` | Do installs report again in later weeks |
+| `ratios` | `ratio, scope, numerator, denominator, value, installs, installs_with_numerator` | How two pooled event totals compare, overall and by app version |
+
+`retention` and `ratios` were added on 2026-12-06 by
+`plans/usage-insights.md`, which holds their full definitions (Parts A and
+B), their limits ("What these numbers can and can't say") and the row budget
+that only these two views have (Query budget). In short:
+
+- **retention:** installs first seen in the range, grouped by the Monday
+  (UTC) of their first week. `weeks_since` counts 7-day periods from each
+  install's own first day. A period has a row only once it is complete for
+  at least one install; `eligible_installs` is how many have completed it,
+  `retained_installs` how many of those reported in it, and `share` their
+  quotient. Week 0 holds the first report, so it is always 1.
+- **ratios:** one row for each of the 13 names in `USAGE_RATIOS` under each
+  scope: `all`, and the ten app versions with the most installs in the
+  range. `numerator` and `denominator` are totals received in the range;
+  `value` is their quotient, `null` when the denominator is 0. `installs`
+  has a denominator count; `installs_with_numerator` of those also has a
+  numerator count. For `all`, an install's counts are summed across its
+  versions first. The two sides are summed separately, so a ratio doesn't
+  say that one event followed another.
+- **Row budget:** both views answer 400 `usage_report_over_budget` when the
+  range holds more than 50,000 `usage_daily` rows. The four older views have
+  no such limit.
 
 Definitions (slice 4 tests each one):
 
@@ -171,8 +205,9 @@ Definitions (slice 4 tests each one):
   `session_started` next to an event name the worker doesn't know). The units
   differ, and the panel labels them apart.
 - **installs (events view):** distinct installs with that event that day.
-- **share:** `installs_using / active_installs` as a fraction 0–1, over the
-  range.
+- **share (adoption view):** `installs_using / active_installs` as a
+  fraction 0–1, over the range. The retention view's `share` is a different
+  quotient: `retained_installs / eligible_installs`.
 - **avg_per_session:** the event's total count divided by the
   `session_started` total **of the installs that used the event**; `null` when
   that denominator is 0.
@@ -192,8 +227,10 @@ Manual setup, recorded in `.claude/api-endpoints.md`:
    `X-API-Key` and `Authorization` as secure headers, and allowed hosts limited
    to that URL. Infinity calls it from Grafana's servers.
 3. Import `dashboards/usage.json`: active installs and sessions per day, events
-   per day, adoption table, app version and AI status breakdowns, ingest and
-   drops.
+   per day, adoption table, repeat reporting by weekly cohort, ratios overall
+   and by app version (two panels sharing one query; see
+   `plans/usage-insights.md`, Dashboard), app version and AI status
+   breakdowns, ingest and drops.
 4. Alerts (Grafana free alerting, which needs Infinity's backend parser):
    - **No reports:** the last two complete UTC days both have `posts = 0`
      (a single empty day is normal at beta volume: the earlier one-day rule
