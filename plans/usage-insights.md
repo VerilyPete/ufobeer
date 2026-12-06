@@ -950,8 +950,14 @@ The dashboard was imported under a trial title and UID against production
 | One request to `view=ratios` feeds both panels | Pass |
 | A range starting 800 days back | All three new panels show an error, not an empty table |
 | Retention table with the share cell coloured | Pass |
-| A cohort of two installs with one eligible | Not checked: production has no such cohort. Covered by the worker tests |
-| Each view timed once against production | Not done |
+| A cohort of two installs with one eligible | **Open.** Production has no such cohort. The worker tests cover the figures, and the dashboard test pins each heading to its field |
+| Rows for at least two app versions | **Open.** Production has one version |
+| Each view timed once against production | Done through Grafana's data source proxy, three requests a view: every view answered in 283–346 ms. Recorded in `.claude/api-endpoints.md` |
+
+Slice 3's verification is incomplete until the two open rows are checked on
+the live dashboard. Both become checkable when the build from slice 5 is in
+use: it adds a second app version, and new installs arriving through a week
+give a cohort with some installs not yet eligible.
 
 Two things the trial changed, both now in the dashboard test:
 
@@ -1084,7 +1090,8 @@ the events.
   and BeerSelector's `Docs/USAGE-TELEMETRY.md:76–85` says it is never shared
   with third parties. Both were kept on 2026-11-10 because Grafana got only
   totals that couldn't be linked to anyone. The retention view weakens that
-  basis. See Decisions made 5. The same decision is recorded in
+  basis. See Decisions made 5. The earlier decisions (the November wording
+  rationale and accepting single-install cohorts) are also recorded in
   `plans/usage-dashboards.md`, and the retention panel's description says
   that a cohort of one shows a single install's pattern.
 
@@ -1163,7 +1170,7 @@ revise before implementing. All eleven findings were accepted.
 | 5 | Benchmark stopped at the alert, and named an index the ratios query can't use | Query budget: dense-cap fixtures, per-view maximum range, one query for both ratio panels |
 | 6 | Retention query lost cohort size and mis-derived `k` | Part A query: totals before eligibility, integer `k`, left join |
 | 7 | No counting rule when the status update itself throws | Part D: attempt counted at catch entry, review counted after the update succeeds |
-| 8 | Accepting singleton cohorts conflicts with "never shared" wording | Privacy; decision needed 1 |
+| 8 | Accepting singleton cohorts conflicts with "never shared" wording | Privacy; Decisions made 5 (decision needed 1 at the time) |
 | 9 | More exact assertions would fail | Slices 1, 4 and 5 name them |
 | 10 | The reap check would stay green as events grow | Part E: envelope check and a reviewed literal |
 | 11 | "Higher version" had no numeric rule | Part B: numeric then raw-string tie-break |
@@ -1265,4 +1272,17 @@ edge cases Codex built. Three minor findings, all accepted.
 | 1 | The benchmark's stage counts assume (ratio, install) groups | Fixtures and benchmark now assert install rows |
 | 2 | A range of events no ratio uses costs more in the new shape | Query shape step 5: the per-install branches read only events some ratio uses |
 | 3 | No test showed that a version outside the top ten still counts in `all` | Added to the ratios tests |
+
+**Round 10, Codex, 2026-12-06, on PR #113 (slice 3), in a fresh session.**
+Verdict: changes needed. One major and six minor findings, all accepted.
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | Three slice 3 checks were open: two app versions, a part-eligible cohort, production timings | Timings done and recorded. The other two are marked open under "Import trial", to be checked when the slice 5 build is in use |
+| 2 | "Feature adoption" had no pointer to the Ratios panel | Added to its description |
+| 3 | The retention description left out distortions the plan assigns to it | Added: expired batches, reaped installs, invented installs, and that week 0 is the first report |
+| 4 | "Pooled over every install" was unclear on a version row, and "stay empty" was wrong | Both ratio descriptions reworded |
+| 5 | Swapped headings, a missing retention query, the share's unit and colour, the hidden Scope and the single-install note had no test | Tests compare each query's selector, heading and type, and assert the rest |
+| 6 | The tests checked only the first and last transformation, and not the version panel's own data source | Tests compare the whole transformation list and the panel's data source |
+| 7 | Stale references to "decision needed 1" | Corrected |
 
