@@ -22,7 +22,7 @@
 		"@cloudflare/vitest-plugin": "^1.8.5",
 		"typescript": "^7.0.2",
 		"vitest": "~5.0.5",
-		"wrangler": "^4.152.0"
+		"wrangler": "^4.166.0"
 	},
 	"dependencies": {
 		"zod": "^4.6.7"
