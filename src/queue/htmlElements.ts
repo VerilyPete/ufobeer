@@ -22,7 +22,7 @@ export const HTML_ELEMENT_NAMES: ReadonlySet<string> = new Set([
   'p', 'picture', 'pre', 'progress',
   'q',
   'rp', 'rt', 'ruby',
-  's', 'samp', 'script', 'search', 'section', 'select', 'slot', 'small', 'source', 'span',
+  's', 'samp', 'script', 'search', 'section', 'select', 'selectedcontent', 'slot', 'small', 'source', 'span',
   'strong', 'style', 'sub', 'summary', 'sup', 'svg',
   'table', 'tbody', 'td', 'template', 'textarea', 'tfoot', 'th', 'thead', 'time', 'title', 'tr', 'track',
   'u', 'ul',
