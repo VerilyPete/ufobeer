@@ -217,6 +217,10 @@ describe('sanitizeDescription cost', () => {
 
   it.each([
     ['encoded quotes absorbed by unquoted values after a quoted greater-than sign', "<a b='x>' c=&quot; d=foo&quot; e=&quot;"],
+    ['stray double quotes before quoted greater-than signs', '<a " b=">" c=" '],
+    ['stray single quotes before quoted greater-than signs', `<a ' b=">" c='`],
+    ['stray encoded quotes between tags', `<b> &quot;<a d=foo&quot; d=foo" c=" c='x'`],
+    ['comment closers between quoted values', `<a b='x>' c=" c="--><a " c="<a`],
   ])('grows linearly with longer units made of %s', (_case, unit) => {
     const { grownMs, budgetMs } = scalingBudgetMs((size) => sanitizeDescription(unit.repeat(size)), 300);
     expect(grownMs).toBeLessThan(budgetMs);
