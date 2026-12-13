@@ -459,6 +459,49 @@ describe('reserveEmailSlot: remembered stored windows', () => {
   });
 });
 
+const KV_DOWN: SharedStoreMode = { readFails: true, writeFails: true };
+
+function storedWindow(store: ReturnType<typeof makeModalStore>): unknown {
+  return JSON.parse(store.data.get('email-cap:window') ?? 'null');
+}
+
+describe('reserveEmailSlot: sends made while KV failed reach the recovered window', () => {
+  it('denies other isolates once the isolate that sent during the outage reads KV again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const isolateA = await loadIsolate();
+    const isolateB = await loadIsolate();
+    const isolateC = await loadIsolate();
+    const reserve = reserverFor(makeModalStore());
+
+    const results = [
+      await reserve(isolateA, 0, HEALTHY),
+      await reserve(isolateA, 1, KV_DOWN),
+      await reserve(isolateA, 2, READ_FAILS),
+      await reserve(isolateA, 3, HEALTHY),
+      await reserve(isolateA, 4, HEALTHY),
+      await reserve(isolateB, 5, WRITE_FAILS),
+      await reserve(isolateC, 6, WRITE_FAILS),
+      await reserve(isolateC, 7, WRITE_FAILS),
+    ];
+
+    expect(results).toEqual([true, true, true, false, false, false, false, false]);
+  });
+
+  it('stores the sends made during the outage in the window KV holds', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const isolate = await loadIsolate();
+    const store = makeModalStore();
+    const reserve = reserverFor(store);
+
+    await reserve(isolate, 0, HEALTHY);
+    await reserve(isolate, 1, KV_DOWN);
+    await reserve(isolate, 2, READ_FAILS);
+    await reserve(isolate, 3, HEALTHY);
+
+    expect(storedWindow(store)).toEqual({ windowStart: 0, count: MAX_EMAILS_PER_WINDOW });
+  });
+});
+
 function seededRandom(seed: number): () => number {
   const state = { value: seed >>> 0 };
   return () => {
