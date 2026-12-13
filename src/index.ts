@@ -308,6 +308,13 @@ export default {
         );
       }
     }
+    const auditFresh = (statusCode: number, outcome: 'success' | 'failed', details: Record<string, unknown> = {}): void => {
+      if (!freshRequested) return;
+      ctx.waitUntil(writeAdminAuditLog(
+        env.DB, authedContext, 'beers_fresh', details, freshAdminSecretHash,
+        { statusCode, outcome }
+      ));
+    };
 
     // Route: GET /reports/usage (Grafana). The report token is checked
     // before its limiter, so the app's shipped API key alone can't spend the
@@ -437,6 +444,7 @@ export default {
       trackRateLimit(env.ANALYTICS, authedContext.clientIdentifier, url.pathname);
       if (rateLimitResult.degraded) {
         // Limiter could not run (D1 error) — fail closed as transient, not 429.
+        auditFresh(503, 'failed');
         return respondAuthed(
           { error: 'Service temporarily unavailable', requestId: authedContext.requestId },
           503,
@@ -444,6 +452,7 @@ export default {
           'Rate limiter unavailable'
         );
       }
+      auditFresh(429, 'failed');
       return respondAuthed(
         { error: 'Rate limit exceeded', requestId: authedContext.requestId },
         429,
@@ -470,6 +479,7 @@ export default {
       const storeId = url.searchParams.get('sid');
 
       if (!storeId) {
+        auditFresh(400, 'failed');
         return respondAuthed(
           { error: 'Missing required parameter: sid', requestId: authedContext.requestId },
           400,
@@ -478,6 +488,7 @@ export default {
       }
 
       if (!ENABLED_STORE_IDS.has(storeId)) {
+        auditFresh(400, 'failed', { store_id: storeId });
         return respondAuthed(
           { error: 'Invalid store ID', requestId: authedContext.requestId },
           400,
@@ -502,12 +513,8 @@ export default {
         cacheOutcome: result.cacheOutcome,
       });
       ctx.waitUntil(writeAuditLog(env.DB, authedContext, request.method, url.pathname, result.response.status));
-      if (freshRequested) {
-        ctx.waitUntil(writeAdminAuditLog(
-          env.DB, authedContext, 'beers_fresh', { store_id: storeId }, freshAdminSecretHash,
-          { statusCode: result.response.status, outcome: result.response.status === 200 ? 'success' : 'failed' }
-        ));
-      }
+      const refreshed = result.cacheOutcome === 'bypass' && (result.response.status === 200 || result.response.status === 304);
+      auditFresh(result.response.status, refreshed ? 'success' : 'failed', { store_id: storeId });
 
       return result.response;
     }

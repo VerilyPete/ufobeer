@@ -585,7 +585,7 @@ export async function handleBeerList(
         response: conditionalResponse,
         beersReturned: 0,
         upstreamLatencyMs,
-        cacheOutcome: 'conditional',
+        cacheOutcome: freshRequested ? 'bypass' : 'conditional',
       };
     }
 
