@@ -6,15 +6,13 @@
 
 const MARKUP_START = /[a-z!/?]/i;
 const WORD_CHARACTER = /\w/;
+const LETTER = /[a-z]/i;
 const WHITESPACE = /\s/;
 const ATTRIBUTE_NAME_START = /[a-z_:]/i;
 const ATTRIBUTE_NAME_CHARACTER = /[\w:.-]/;
 const UNQUOTED_VALUE_CHARACTER = /[^\s"'<>=`]/;
 const BLOCK_TAGS: ReadonlySet<string> = new Set(['p', 'div', 'br']);
 
-function startsMarkup(text: string, index: number): boolean {
-  return index < text.length && MARKUP_START.test(text.charAt(index));
-}
 
 function tagName(text: string, from: number): string {
   const nameStart = text.charAt(from) === '/' ? from + 1 : from;
@@ -91,14 +89,25 @@ function endOfTag(text: string, from: number): number {
   return text.length;
 }
 
-function endOfMarkup(text: string, from: number): number {
-  return text.startsWith('!--', from) ? endOfComment(text, from) : endOfTag(text, from);
+function endOfBogusEndTag(text: string, from: number): number | undefined {
+  for (let index = from; index < text.length; index += 1) {
+    const character = text.charAt(index);
+    if (character === '>') return index + 1;
+    if (character === '<') return undefined;
+  }
+  return undefined;
+}
+
+function endOfMarkup(text: string, from: number): number | undefined {
+  if (from >= text.length) return undefined;
+  if (text.startsWith('!--', from)) return endOfComment(text, from);
+  if (text.charAt(from) === '/' && !LETTER.test(text.charAt(from + 1))) return endOfBogusEndTag(text, from);
+  return MARKUP_START.test(text.charAt(from)) ? endOfTag(text, from) : undefined;
 }
 
 function consumeMarkup(text: string, afterOpen: number, kept: string[]): number {
   let from = afterOpen;
-  while (startsMarkup(text, from)) {
-    const end = endOfMarkup(text, from);
+  for (let end = endOfMarkup(text, from); end !== undefined; end = endOfMarkup(text, from)) {
     if (BLOCK_TAGS.has(tagName(text, from))) kept.push(' ');
     if (kept.at(-1) !== '<') return end;
     kept.pop();
@@ -110,7 +119,8 @@ function consumeMarkup(text: string, afterOpen: number, kept: string[]): number 
 
 /**
  * Remove tags and comments, keeping the text between them. A `<` that does not
- * open markup (`<3`, `IBU < 20`) stays. A `>` or `<` inside a quoted attribute
+ * open markup (`<3`, `IBU < 20`) stays, and so does a `</` before no tag name
+ * (`</3`) unless a `>` closes it before the next `<`. A `>` or `<` inside a quoted attribute
  * value does not end or restart the tag, and a tag with no closing `>` is
  * removed up to the next `<` that is outside quotes, or to the end. A `<` left
  * behind by a removed tag joins the text after it, so it is looked at again.
