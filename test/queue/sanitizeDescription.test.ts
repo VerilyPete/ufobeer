@@ -8,6 +8,7 @@ describe('sanitizeDescription unclosed element tags', () => {
     ["an image with a handler", "<img src=x onerror=alert(1)", ""],
     ["a script opening", "<script", ""],
     ["an inline frame", "<iframe src=x", ""],
+    ["a selectedcontent element", "IPA <selectedcontent data-x=y", "IPA"],
     ["an svg with a handler", "<svg onload=x", ""],
     ["an upper-case name", "<IMG SRC=x ONERROR=alert(1)", ""],
     ["a mixed-case name", "<ScRiPt", ""],
