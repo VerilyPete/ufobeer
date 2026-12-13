@@ -24,7 +24,7 @@ import type {
 } from '../types';
 import { errorResponse } from '../context';
 import { readBoundedJson, boundedJsonErrorResponse } from '../utils/body';
-import { DLQ_REPLAY_CLAIM_STALE_MS, SMALL_JSON_BODY_MAX_BYTES } from '../constants';
+import { DLQ_REPLAY_CLAIM_STALE_MS, MAX_DLQ_CURSOR_LENGTH, SMALL_JSON_BODY_MAX_BYTES } from '../constants';
 import {
   DlqReplayRequestSchema,
   DlqAcknowledgeRequestSchema,
@@ -53,27 +53,27 @@ export async function handleDlqList(
 
   // Decode cursor if provided
   const CursorSchema = z.object({
-    id: z.number(),
-    failed_at: z.number(),
-  });
+    id: z.number().int(),
+    failed_at: z.number().int(),
+  }).strict();
+  const invalidCursor = (): Response => errorResponse(
+    'Invalid cursor format',
+    'INVALID_CURSOR',
+    { requestId: reqCtx.requestId, headers, status: 400 }
+  );
   let cursor: PaginationCursor | null = null;
   if (cursorParam) {
+    if (cursorParam.length > MAX_DLQ_CURSOR_LENGTH) {
+      return invalidCursor();
+    }
     try {
       const cursorParse = CursorSchema.safeParse(JSON.parse(atob(cursorParam)));
       if (!cursorParse.success) {
-        return errorResponse(
-          'Invalid cursor format',
-          'INVALID_CURSOR',
-          { requestId: reqCtx.requestId, headers, status: 400 }
-        );
+        return invalidCursor();
       }
       cursor = cursorParse.data;
     } catch {
-      return errorResponse(
-        'Invalid cursor format',
-        'INVALID_CURSOR',
-        { requestId: reqCtx.requestId, headers, status: 400 }
-      );
+      return invalidCursor();
     }
   }
 
