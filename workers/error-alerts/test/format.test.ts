@@ -9,6 +9,8 @@ import {
   MAX_EMAIL_BODY_LENGTH,
   DEGRADED_COOLDOWN_MARKER,
   FROM_ADDRESS,
+  MAX_SUBJECT_LENGTH,
+  MAX_REQUEST_URL_LENGTH,
 } from '../src/format';
 import { TRUNCATION_MARKER } from '../src/redact';
 
@@ -115,6 +117,32 @@ describe('buildSubject', () => {
     const trace = makeTrace({ outcome: 'exception', event: null });
 
     expect(buildSubject(trace)).toBe('[UFO Beer] exception');
+  });
+});
+
+describe('buildSubject: untrusted request paths', () => {
+  it('redacts a secret-shaped path segment', () => {
+    const trace = makeTrace({
+      event: makeFetchEvent('GET', 'https://api.ufobeer.app/reset/a1b2c3d4e5f6g7h8i9j0k1l2m3'),
+    });
+
+    expect(buildSubject(trace)).not.toContain('a1b2c3d4e5f6g7h8i9j0k1l2m3');
+  });
+
+  it('cannot inject a header line through an unparseable request URL', () => {
+    const trace = makeTrace({ event: makeFetchEvent('GET', '/x\r\nBcc: victim@example.net') });
+
+    const raw = buildRawEmail(buildSubject(trace), 'body', 'to@example.com');
+    const [headers] = raw.split('\r\n\r\n');
+
+    expect(buildSubject(trace)).not.toMatch(/[\r\n]/);
+    expect(headers?.split('\r\n').some((line) => line.startsWith('Bcc:'))).toBe(false);
+  });
+
+  it('caps the subject length', () => {
+    const trace = makeTrace({ event: makeFetchEvent('GET', `https://api.ufobeer.app/${'segment/'.repeat(200)}`) });
+
+    expect(buildSubject(trace).length).toBeLessThanOrEqual(MAX_SUBJECT_LENGTH + TRUNCATION_MARKER.length);
   });
 });
 
@@ -282,6 +310,36 @@ describe('buildBody: request URLs', () => {
     expect(body).toContain('Request: GET https://api.ufobeer.app/beers');
     expect(body).not.toContain('sid=13');
     expect(body).not.toContain('fresh=true');
+  });
+});
+
+describe('buildBody: untrusted request line', () => {
+  it('redacts a secret-shaped path segment on the request line', () => {
+    const trace = makeTrace({
+      event: makeFetchEvent('GET', 'https://api.ufobeer.app/reset/a1b2c3d4e5f6g7h8i9j0k1l2m3'),
+    });
+
+    expect(buildBody([trace])).not.toContain('a1b2c3d4e5f6g7h8i9j0k1l2m3');
+  });
+
+  it('keeps an unparseable request URL on a single line', () => {
+    const trace = makeTrace({ event: makeFetchEvent('GET', '/x\r\nOutcome: ok') });
+
+    const lines = buildBody([trace]).split('\n');
+
+    expect(lines.filter((line) => line.startsWith('Outcome:'))).toEqual(['Outcome: exception']);
+  });
+
+  it('caps the request URL length', () => {
+    const trace = makeTrace({ event: makeFetchEvent('GET', `https://api.ufobeer.app/${'segment/'.repeat(200)}`) });
+
+    const requestLine = buildBody([trace])
+      .split('\n')
+      .find((line) => line.startsWith('Request: '));
+
+    expect(requestLine?.length).toBeLessThanOrEqual(
+      'Request: GET '.length + MAX_REQUEST_URL_LENGTH + TRUNCATION_MARKER.length,
+    );
   });
 });
 

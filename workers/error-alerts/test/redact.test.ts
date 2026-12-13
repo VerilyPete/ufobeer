@@ -121,3 +121,53 @@ describe('redact: adversarial input', () => {
     expect(redact('mail user@example.com.')).toBe('mail [redacted-email].');
   });
 });
+
+describe('redact: JSON-quoted header keys', () => {
+  it('redacts an x-api-key value in a JSON object', () => {
+    const result = redact('{"x-api-key":"sk_live_abcdef","path":"/beers"}');
+    expect(result).not.toContain('sk_live_abcdef');
+    expect(result).toContain('"path":"/beers"');
+  });
+
+  it('redacts an Authorization value in a JSON object, including escaped quotes', () => {
+    const result = redact('{"Authorization":"Bearer a\\"b sekrit","status":500}');
+    expect(result).not.toContain('sekrit');
+    expect(result).toContain('"status":500');
+  });
+
+  it('redacts a single-quoted x-admin-secret value', () => {
+    expect(redact("{'x-admin-secret': 'hunter2'}")).not.toContain('hunter2');
+  });
+
+  it('redacts a cookie value in a JSON object', () => {
+    expect(redact('{"cookie":"session=abc123; other=xyz"}')).not.toContain('session=abc123');
+  });
+});
+
+describe('redact: Base64 tokens', () => {
+  it('redacts a whole Base64 token containing +, / and = padding', () => {
+    expect(redact('key ab+cd/ef12GH34ij56KL78mn90op==')).toBe('key [redacted-token]');
+  });
+
+  it('redacts a Base64 token that starts with a slash', () => {
+    expect(redact('key /b+cd/ef12GH34ij56KL78mn90opQR')).toBe('key [redacted-token]');
+  });
+
+  it('keeps the key in a key=value pair when redacting the value', () => {
+    expect(redact(`ref=${'a1b2c3d4'.repeat(3)}==`)).toBe('ref=[redacted-token]');
+  });
+});
+
+describe('redact: IP addresses', () => {
+  it('redacts an IPv4 address', () => {
+    expect(redact('client 203.0.113.42 failed')).toBe('client [redacted-ip] failed');
+  });
+
+  it('redacts an IPv6 address', () => {
+    expect(redact('client 2001:db8::8a2e:370:7334 failed')).toBe('client [redacted-ip] failed');
+  });
+
+  it('does not treat a clock time as an IPv6 address', () => {
+    expect(redact('retry at 12:30:45')).toBe('retry at 12:30:45');
+  });
+});
