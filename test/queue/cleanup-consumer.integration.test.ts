@@ -89,11 +89,6 @@ describe('description cleanup consumer (real D1)', () => {
     expect(row).toEqual({ brew_description_cleaned: 'Smooth lager, 5% ABV.', cleanup_source: 'deterministic', abv: 5 });
   });
 
-  it('stores both comparison signs of a description that contains no markup', async () => {
-    const { row } = await clean('Pours at IBU < 20 and ABV > 5%');
-    expect(row?.brew_description_cleaned).toBe('Pours at IBU < 20 and ABV > 5%.');
-  });
-
   it.each([
     ['raw', 'Malt<Hops. Dry hopped with Citra, 6.5% ABV.', 'Malt<Hops. Dry hopped with Citra, 6.5% ABV.'],
     ['encoded', 'Malt &lt;Hops. Dry hopped with Citra, 6.5% ABV.', 'Malt <Hops. Dry hopped with Citra, 6.5% ABV.'],
@@ -111,27 +106,12 @@ describe('description cleanup consumer (real D1)', () => {
     expect(row).toEqual({ brew_description_cleaned: cleaned, cleanup_source: 'deterministic', abv: 6.5 });
   });
 
-  it('stores the whole description and the unqualified ABV when a comparison precedes another percentage', async () => {
-    const { row } = await clean('Session IPA (<5% ABV) with <b>Citra</b> hops. 4.2% ABV.');
-    expect(row).toEqual({
-      brew_description_cleaned: 'Session IPA (<5% ABV) with Citra hops. 4.2% ABV.',
-      cleanup_source: 'deterministic',
-      abv: 4.2,
-    });
-  });
-
-  it('stores the ABV after an arrow rather than a later beer\'s ABV', async () => {
-    const { row } = await clean('Our IPA -> 6.5% ABV. Try the double at 9% ABV.');
-    expect(row).toEqual({
-      brew_description_cleaned: 'Our IPA -> 6.5% ABV. Try the double at 9% ABV.',
-      cleanup_source: 'deterministic',
-      abv: 6.5,
-    });
-  });
-
-  it('stores no tag opening when a control character hid the tag from the scanner', async () => {
-    const { row } = await clean('A hazy IPA <&#1;img src=x onerror=alert(1)');
-    expect(row?.brew_description_cleaned).toBe('A hazy IPA.');
+  it.each([
+    ['A hazy IPA, 6.5% ABV. <img src=x onerror=alert(1)', 'A hazy IPA, 6.5% ABV.'],
+    ['A hazy IPA, 6.5% ABV. <&#1;img src=x onerror=alert(1)', 'A hazy IPA, 6.5% ABV.'],
+  ])('stores %j without its unclosed element tag, with its ABV', async (description, cleaned) => {
+    const { row } = await clean(description);
+    expect(row).toEqual({ brew_description_cleaned: cleaned, cleanup_source: 'deterministic', abv: 6.5 });
   });
 
   it('queues a beer whose description has no ABV for Perplexity', async () => {

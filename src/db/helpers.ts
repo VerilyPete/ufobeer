@@ -139,31 +139,25 @@ export async function getEnrichmentForBeerIds(
  * 3. Bare number beside ABV: "ABV 5.2", then "5.2 ABV"
  * 4. Otherwise the first bare percentage: "5.2%" or "8%"
  *
- * A labelled number after a comparison ("<5% ABV", "under 5% ABV") is read
- * only when no other labelled number is present. An arrow ("->", "=>") is
- * not a comparison.
- *
  * Labelled values up to 30% are accepted (strong ales are printed as
  * "21% abv"); a bare percentage above 20% is treated as unrelated.
  */
 export function extractABV(description: string | undefined): number | null {
   if (!description) return null;
 
-  const plainText = description.replace(/<[^<>]*>/g, ' ').replace(/&nbsp;/gi, ' ');
+  const plainText = description.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/gi, ' ');
 
   // A number must be a whole token: ".5", "5,2" and "0,5" never read as 5, 2 or 0.
   // A sentence-ending period does not count: "balanced beer.11.8% abv" is 11.8.
   const num = String.raw`(?<!\d)(?<!(?:^|[^A-Za-z])[.,])(\d+(?:\.\d+)?)(?![.,]\d)`;
   const percent = String.raw`(?:%|percent\b|per cent\b)`;
   const label = String.raw`(?:ABV\b|alc\b|alcohol\b(?![\s\-–—]*free))`;
-  const comparison = String.raw`(?:<=?|(?<![-=])>=?|[\u2264\u2265]=?|\b(?:under|below|less\s+than|over|above|more\s+than|up\s+to))\s*`;
-  const labelledPatterns = (number: string): RegExp[] => [
-    new RegExp(String.raw`${number}\s*${percent}\s*${label}`, 'gi'),
-    new RegExp(String.raw`${label}[:\s\-–]*${number}\s*${percent}`, 'gi'),
-    new RegExp(String.raw`\bABV[:\s\-–]*${number}`, 'gi'),
-    new RegExp(String.raw`${number}\s*ABV\b`, 'gi'),
+  const labelled = [
+    new RegExp(String.raw`${num}\s*${percent}\s*${label}`, 'gi'),
+    new RegExp(String.raw`${label}[:\s\-–]*${num}\s*${percent}`, 'gi'),
+    new RegExp(String.raw`\bABV[:\s\-–]*${num}`, 'gi'),
+    new RegExp(String.raw`${num}\s*ABV\b`, 'gi'),
   ];
-  const labelled = [...labelledPatterns(String.raw`(?<!${comparison})${num}`), ...labelledPatterns(num)];
   for (const pattern of labelled) {
     for (const match of plainText.matchAll(pattern)) {
       const abv = parseFloat(match[1] ?? '');

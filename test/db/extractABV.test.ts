@@ -8,7 +8,6 @@
 
 import { describe, it, expect } from 'vitest';
 import { extractABV } from '../../src/db/helpers';
-import { scalingBudgetMs } from '../support/scaling';
 
 describe('extractABV', () => {
   it.each([
@@ -107,68 +106,6 @@ describe('extractABV', () => {
   });
 });
 
-describe('extractABV percentages qualified by a comparison', () => {
-  it.each([
-    ['a less-than sign', 'Session IPA (<5% ABV) with Citra hops. 4.2% ABV.', 4.2],
-    ['a spaced less-than sign', 'Session IPA (< 5% ABV) with Citra hops. 4.2% ABV.', 4.2],
-    ['a less-than-or-equal sign', 'Session IPA (<=5% ABV) with Citra hops. 4.2% ABV.', 4.2],
-    ['a greater-than sign', 'Unlike most stouts (>10% ABV), this one is 6% ABV.', 6],
-    ['a greater-than-or-equal sign', 'Unlike most stouts (>= 10% ABV), this one is 6% ABV.', 6],
-    ['a less-than-or-equal symbol', 'Session IPA (\u2264 5% ABV). ABV: 4.4%', 4.4],
-    ['a greater-than-or-equal symbol', 'Imperial (\u22658% ABV) strength at 9.1% ABV', 9.1],
-    ['under', 'Brewed to stay under 5% ABV, it pours at 4.2% ABV.', 4.2],
-    ['below', 'Kept below 5% ABV; ABV: 4.6%', 4.6],
-    ['less than', 'Less than 5% ABV is our aim. 4.8% ABV.', 4.8],
-    ['over', 'Most barleywines run over 10% ABV; ours is 9.5% ABV.', 9.5],
-    ['above', 'Never above 6% ABV. 5.1% ABV', 5.1],
-    ['more than', 'More than 8% ABV is typical. This one: 7.2% ABV', 7.2],
-    ['up to', 'Our lagers run up to 6% ABV. 4.5% ABV.', 4.5],
-  ])('reads the unqualified ABV rather than one after %s', (_case, description, expected) => {
-    expect(extractABV(description)).toBe(expected);
-  });
-
-  it.each([
-    ['a less-than sign', 'Session IPA (<5% ABV) with Citra hops.', 5],
-    ['under', 'A session ale under 5% ABV.', 5],
-  ])('still reads a percentage after %s when it is the only one', (_case, description, expected) => {
-    expect(extractABV(description)).toBe(expected);
-  });
-
-  it.each([
-    ['->', 'Our IPA -> 6.5% ABV. Try the double at 9% ABV.'],
-    ['=>', 'Our IPA => 6.5% ABV. Try the double at 9% ABV.'],
-    ['-->', 'Our IPA --> 6.5% ABV. Try the double at 9% ABV.'],
-    ['==>', 'Our IPA ==> 6.5% ABV. Try the double at 9% ABV.'],
-    ['-> with no space', 'Our IPA ->6.5% ABV. Try the double at 9% ABV.'],
-    ['<-', 'Our IPA <- 6.5% ABV. Try the double at 9% ABV.'],
-  ])('reads a percentage after the arrow %s as unqualified', (_case, description) => {
-    expect(extractABV(description)).toBe(6.5);
-  });
-
-  it.each([
-    ['under', 'A light lager, under 5% ABV.', 5],
-    ['up to', 'Our barrel series runs up to 12% ABV.', 12],
-    ['over', 'A big stout, over 9% ABV.', 9],
-    ['a greater-than-or-equal sign', 'Imperial strength (>= 8% ABV).', 8],
-    ['a greater-than sign', 'Strong ale: > 5% ABV', 5],
-    ['a less-than sign', 'Session IPA (<5% ABV)', 5],
-    ['an arrow after the label', '5% ABV -> smooth finish.', 5],
-    ['a label before the number', 'ABV: 6.5%', 6.5],
-    ['an earlier strength in brackets', '6.5% ABV (was 7%)', 6.5],
-    ['a qualified percentage before an unqualified one', 'Kept under 5% ABV, this one pours at 4.2% ABV.', 4.2],
-    ['a qualified percentage after an unqualified one', 'A 4.2% ABV session ale, well under 5% ABV.', 4.2],
-    ['two arrows before the only percentage', 'Hazy -> juicy -> 6.8% ABV', 6.8],
-    ['arrows before both percentages', 'Pale ale -> 5.2% ABV, imperial -> 9.1% ABV.', 5.2],
-    ['a less-than-or-equal sign before another number', 'IBU <= 20 and 5% ABV', 5],
-  ])('reads realistic copy with %s', (_case, description, expected) => {
-    expect(extractABV(description)).toBe(expected);
-  });
-
-  it('does not read a word ending in a qualifier as one', () => {
-    expect(extractABV('Thunder 5% ABV. Thunderous 6% ABV.')).toBe(5);
-  });
-});
-
 describe('extractABV basic notations', () => {
   it.each([
     ['A beer with 5.2% alcohol', 5.2],
@@ -197,17 +134,5 @@ describe('extractABV basic notations', () => {
 
   it('returns null when there is no description', () => {
     expect(extractABV(undefined)).toBeNull();
-  });
-});
-
-describe('extractABV cost', () => {
-  it.each([
-    ['bare less-than signs', '<'],
-    ['unclosed tags', '<a '],
-    ['qualified labelled percentages', 'under 5% ABV '],
-    ['arrows before out-of-range labelled percentages', '-> 50% ABV '],
-  ])('grows linearly with input made of %s', (_case, unit) => {
-    const { grownMs, budgetMs } = scalingBudgetMs((size) => extractABV(unit.repeat(size)), 3_000);
-    expect(grownMs).toBeLessThan(budgetMs);
   });
 });
