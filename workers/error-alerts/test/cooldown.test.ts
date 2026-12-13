@@ -347,6 +347,19 @@ describe('checkCooldown: high key cardinality', () => {
     expect(results.some(Boolean)).toBe(false);
   });
 
+  it('keeps suppressing a key sent beyond the limit once room frees up for it', async () => {
+    const store = makeThrowingStore();
+    const start = 0;
+    await checkKeys(store, distinctKeys('error', MAX_TRACKED_KEYS), start);
+
+    const results = [
+      await checkCooldown(store, 'error:late', start + COOLDOWN_MS - 1),
+      await checkCooldown(store, 'error:late', start + COOLDOWN_MS),
+    ];
+
+    expect(results.map((result) => result.shouldSend)).toEqual([true, false]);
+  });
+
   it('evicts keys whose cooldown has expired to make room for new keys', async () => {
     const store = makeThrowingStore();
     const now = Date.now();
