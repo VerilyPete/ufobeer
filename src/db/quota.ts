@@ -19,26 +19,12 @@ export type EnrichmentReservation = {
 /**
  * Atomically reserve one Perplexity API slot for today, BEFORE the API call.
  *
- * Pattern (shared with reserveCleanupQuotaBatch in queue/cleanupHelpers.ts):
- * seed the day's row, read the pre-reservation count, then run a single
- * conditional UPDATE that only increments while within the limit. RETURNING
- * exposes the post-update count; `reserved` is computed as post > pre, i.e.
- * a slot was genuinely consumed.
- *
- * Why not compute `reserved` inside the RETURNING clause: RETURNING sees the
- * post-update value, so `request_count <= limit` reports "reserved" when the
- * counter is parked exactly at the limit with no increment (the original bug
- * this function replaces), and `request_count < limit` wrongly rejects the
- * limit-th call. post > pre is correct at every boundary.
- *
- * Concurrency: the pre-read is not part of the gate — the conditional UPDATE
- * is. This is safe because the enrichment queue consumer
- * (max_concurrency: 1 in wrangler.jsonc) is the only writer to
- * enrichment_limits; if that setting is ever raised, the pre-read becomes
- * racy (two readers can both see pre, and the loser computes a phantom
- * reservation) and this must move to serialized storage (e.g., Durable
- * Objects). Costs three D1 round trips per message instead of one —
- * negligible at current volumes.
+ * One D1 batch (a single transaction): seed the day's row, run a conditional
+ * increment that only changes the row while it is below the limit, then read
+ * the count. A slot is granted only when the increment itself returned a
+ * row, so concurrent callers can never both take the last slot (the same
+ * pattern as reserveAbvFallbackSlot). Correct at every boundary: the
+ * limit-th call is granted, and a counter parked at the limit is not.
  */
 export async function reserveEnrichmentSlot(
   db: D1Database,
@@ -46,37 +32,19 @@ export async function reserveEnrichmentSlot(
   dailyLimit: number
 ): Promise<EnrichmentReservation> {
   const now = Date.now();
-
-  // Ensure the day's row exists
-  await db.prepare(`
-    INSERT INTO enrichment_limits (date, request_count, last_updated)
-    VALUES (?, 0, ?)
-    ON CONFLICT(date) DO NOTHING
-  `).bind(date, now).run();
-
-  const currentRow = await db.prepare(`
-    SELECT request_count FROM enrichment_limits WHERE date = ?
-  `).bind(date).first<{ request_count: number }>();
-  const previousCount = currentRow?.request_count ?? 0;
-
-  const result = await db.prepare(`
-    UPDATE enrichment_limits
-    SET request_count = CASE
-        WHEN request_count + 1 <= ? THEN request_count + 1
-        ELSE request_count
-      END,
-      last_updated = ?
-    WHERE date = ?
-    RETURNING request_count as new_count
-  `).bind(dailyLimit, now, date).first<{ new_count: number }>();
-
-  if (!result) {
-    return { reserved: false, requestCount: previousCount };
-  }
-
+  const [, increment, current] = await db.batch<{ request_count: number }>([
+    db.prepare(
+      `INSERT OR IGNORE INTO enrichment_limits (date, request_count, last_updated) VALUES (?, 0, ?)`
+    ).bind(date, now),
+    db.prepare(
+      `UPDATE enrichment_limits SET request_count = request_count + 1, last_updated = ?
+       WHERE date = ? AND request_count < ? RETURNING request_count`
+    ).bind(now, date, dailyLimit),
+    db.prepare(`SELECT request_count FROM enrichment_limits WHERE date = ?`).bind(date),
+  ]);
   return {
-    reserved: result.new_count > previousCount,
-    requestCount: result.new_count,
+    reserved: (increment?.results.length ?? 0) > 0,
+    requestCount: current?.results[0]?.request_count ?? 0,
   };
 }
 
@@ -168,9 +136,8 @@ export async function getEnrichmentQuotaStatus(
 /**
  * Atomically reserve one Exa fallback call for `date`, BEFORE the call.
  *
- * Unlike reserveEnrichmentSlot, there is no separate read: a slot is granted
- * only when the conditional increment itself changes a row, so concurrent
- * callers can never both take the last slot. Throws on a D1 error; the caller
+ * A slot is granted only when the conditional increment itself changes a
+ * row, so concurrent callers can never both take the last slot. Throws on a D1 error; the caller
  * must then not call Exa.
  */
 export async function reserveAbvFallbackSlot(
