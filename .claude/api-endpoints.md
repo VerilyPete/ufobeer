@@ -38,7 +38,9 @@ Fetch beers from Flying Saucer with enrichment data.
 **Query Parameters:**
 - `sid` (required) - Flying Saucer store ID. Must be an enabled store
   (`ENABLED_STORE_IDS` in `src/config.ts`: `13879` Sugar Land, `13888`
-  Charlotte); anything else returns 400 `Invalid store ID`.
+  Charlotte). A missing or empty `sid` returns 400
+  `Missing required parameter: sid`; any other unsupported ID returns 400
+  `Invalid store ID`.
 
 **Response:**
 ```json
@@ -99,7 +101,8 @@ Shared `X-Enrichment-Sources` rules apply to `enrichment_source`.
 Records beers the mobile client saw that the API may not know yet (found via
 `POST /beers/batch`). Each item is validated on its own; invalid items are
 reported in `errors` and the rest are still written. Repeated ids collapse to
-the last valid item, but every valid item counts toward `synced`.
+the last valid item, but every valid item counts toward `synced` unless its
+beer's write failed.
 
 - A **changed description** (text differs from the stored original) replaces
   the original and its hash together, clears the cleaned text, resets an
@@ -110,8 +113,10 @@ the last valid item, but every valid item counts toward `synced`.
   and `last_seen_at`, never the stored text. A blocklisted, unverified
   pending row with no ABV is also marked `skipped`.
 - Any sighting of a row whose stored description is still uncleaned
-  re-queues it for cleanup at most once per 24 hours, first storing the hash
-  of the stored text if the stored hash is missing or wrong.
+  re-queues it for cleanup when the stored queue timestamp is absent or more
+  than 24 hours old, first storing the hash of the stored text if the stored
+  hash is missing or wrong. This is not a strict once-per-day guarantee:
+  concurrent sightings or a failed mark can queue it twice.
 - An omitted brewer keeps the stored one.
 
 **Request Body:** (at most 50 beers, `SYNC_CONSTANTS.MAX_BATCH_SIZE`)
@@ -351,7 +356,7 @@ JSON body (optional, may be empty; unknown fields are a 400):
 Trigger description cleanup. One run every 5 minutes (dry runs are exempt). A run claims the window in one conditional `system_state` write just before it queues anything, so concurrent triggers cannot both run; a preview, a dry run, or a run that finds nothing to clean does not start it. A refused run gets 429 `OPERATION_IN_PROGRESS` with a `Retry-After` header and `error.retry_after_seconds`.
 
 **JSON Body:**
-- `mode` (required) - `missing`: beers never cleaned and not yet queued. `all`: beers whose cleaned text came from legacy cleanup or an older `CLEANUP_VERSION`. Their current cleaned text keeps being served until the re-clean rewrites it.
+- `mode` (required) - `missing`: beers never cleaned and not yet queued. `all`: beers with a nonempty original description whose cleanup version is NULL (legacy cleanup, or never cleaned) or older than `CLEANUP_VERSION`. Any current cleaned text keeps being served until the re-clean rewrites it.
 - `limit` (optional) - Max beers per run, 1-500 (default: 500). Repeat `all` runs to work through the rest; re-cleaned beers stop matching.
 - `dry_run` (optional) - Report counts without queueing
 - `confirm` (required for `all` unless `dry_run`) - Without it, `all` returns `CONFIRMATION_REQUIRED` with `preview.beers_would_reset`
@@ -552,7 +557,9 @@ where they fail:
   (`{"error": "Invalid request body"}`, for example for `{"limit": 0}`), each
   with `requestId`. Nested: `POST /admin/cleanup/trigger`, and
   `POST /admin/dlq/replay` and `/acknowledge` (`INVALID_REQUEST`), as is a bad
-  `cursor` on `GET /admin/dlq`.
+  `cursor` on `GET /admin/dlq`. One exception: an empty JSON array (`[]`) sent
+  to `POST /admin/enrich/trigger` currently returns a nested 500
+  `TRIGGER_ERROR` instead of the flat 400.
 
 Check the `error` field's type before reading it.
 
