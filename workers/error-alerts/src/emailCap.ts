@@ -46,28 +46,48 @@ function parseState(raw: string | null): WindowState | null {
   }
 }
 
-// In-isolate fallback counter, used only when the durable store throws —
-// same rationale as cooldown.ts's fallback tier.
-const fallbackWindow = new Map<string, WindowState>();
-
-function reserveFallbackSlot(now: number): EmailCapResult {
-  const state = fallbackWindow.get(CAP_KEY);
-
-  if (state === undefined || now - state.windowStart >= COOLDOWN_MS) {
-    fallbackWindow.set(CAP_KEY, { windowStart: now, count: 1 });
-    return { allowed: true, degraded: true };
-  }
-
-  if (state.count >= MAX_EMAILS_PER_WINDOW) {
-    return { allowed: false, degraded: true };
-  }
-
-  fallbackWindow.set(CAP_KEY, { windowStart: state.windowStart, count: state.count + 1 });
-  return { allowed: true, degraded: true };
-}
+// In-isolate counter. Every reservation is recorded here as well as in KV,
+// and the busier of the two counts decides, so a rejected KV write can never
+// raise the number of emails this isolate sends in a window. When KV cannot
+// be read at all, this counter alone bounds volume — same rationale as
+// cooldown.ts's in-isolate tier.
+const isolateWindow = new Map<string, WindowState>();
 
 export function resetFallbackForTesting(): void {
-  fallbackWindow.clear();
+  isolateWindow.clear();
+}
+
+const STORE_UNAVAILABLE = Symbol('store-unavailable');
+
+const CAP_TTL_SECONDS = Math.ceil((COOLDOWN_MS / 1000) * 2);
+
+async function readStoredState(store: EmailCapStore): Promise<WindowState | null | typeof STORE_UNAVAILABLE> {
+  try {
+    return parseState(await store.get(CAP_KEY));
+  } catch (err) {
+    console.error('Email-cap store read failed; using in-isolate cap', err);
+    return STORE_UNAVAILABLE;
+  }
+}
+
+async function writeState(store: EmailCapStore, state: WindowState): Promise<boolean> {
+  try {
+    await store.put(CAP_KEY, JSON.stringify(state), { expirationTtl: CAP_TTL_SECONDS });
+    return true;
+  } catch (err) {
+    console.error('Email-cap store write failed; cap held in-isolate only', err);
+    return false;
+  }
+}
+
+function busiestOpenWindow(
+  states: ReadonlyArray<WindowState | null | undefined>,
+  now: number,
+): WindowState | null {
+  return states.reduce<WindowState | null>((busiest, state) => {
+    if (!state || now - state.windowStart >= COOLDOWN_MS) return busiest;
+    return busiest === null || state.count > busiest.count ? state : busiest;
+  }, null);
 }
 
 /**
@@ -75,31 +95,22 @@ export function resetFallbackForTesting(): void {
  * this send is allowed. Call only once cooldown.ts has already approved
  * the send — this counts actual emails, not suppressed attempts.
  *
- * Degrades to an in-isolate counter on a durable-store failure, for the
+ * Degrades to the in-isolate counter on a durable-store failure, for the
  * same reason cooldown.ts does: silence is worse than a slightly looser
  * bound during exactly the kind of incident this exists to report.
  */
 export async function reserveEmailSlot(store: EmailCapStore, now: number = Date.now()): Promise<EmailCapResult> {
-  try {
-    const state = parseState(await store.get(CAP_KEY));
+  const stored = await readStoredState(store);
+  const readFailed = stored === STORE_UNAVAILABLE;
+  const current = busiestOpenWindow([readFailed ? null : stored, isolateWindow.get(CAP_KEY)], now);
 
-    if (state === null || now - state.windowStart >= COOLDOWN_MS) {
-      await store.put(CAP_KEY, JSON.stringify({ windowStart: now, count: 1 }), {
-        expirationTtl: Math.ceil((COOLDOWN_MS / 1000) * 2),
-      });
-      return { allowed: true, degraded: false };
-    }
-
-    if (state.count >= MAX_EMAILS_PER_WINDOW) {
-      return { allowed: false, degraded: false };
-    }
-
-    await store.put(CAP_KEY, JSON.stringify({ windowStart: state.windowStart, count: state.count + 1 }), {
-      expirationTtl: Math.ceil((COOLDOWN_MS / 1000) * 2),
-    });
-    return { allowed: true, degraded: false };
-  } catch (err) {
-    console.error('Email-cap store read/write failed; falling back to in-isolate cap', err);
-    return reserveFallbackSlot(now);
+  if (current !== null && current.count >= MAX_EMAILS_PER_WINDOW) {
+    return { allowed: false, degraded: readFailed };
   }
+
+  const next: WindowState =
+    current === null ? { windowStart: now, count: 1 } : { windowStart: current.windowStart, count: current.count + 1 };
+  isolateWindow.set(CAP_KEY, next);
+  const written = readFailed ? false : await writeState(store, next);
+  return { allowed: true, degraded: !written };
 }
