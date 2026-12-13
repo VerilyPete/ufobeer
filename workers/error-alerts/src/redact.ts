@@ -13,21 +13,28 @@ type RedactionRule = {
 
 const TOKEN_MIN_LENGTH = 24;
 
-const HEADER_VALUE = String.raw`(?:"(?:[^"\\\r\n]|\\.)*"?|'(?:[^'\\\r\n]|\\.)*'?|[^\r\n]+)`;
+const QUOTED_OR_LINE_VALUE = String.raw`(?:"(?:[^"\\\r\n]|\\.)*"?|'(?:[^'\\\r\n]|\\.)*'?|[^\r\n]+)`;
+
+function headerPattern(keys: string): RegExp {
+  return new RegExp(
+    String.raw`\b(${keys})(?:(["'])\s*:\s*${QUOTED_OR_LINE_VALUE}|\s*:\s*[^\r\n]+)`,
+    'gi',
+  );
+}
 
 const REDACTION_RULES: ReadonlyArray<RedactionRule> = [
   // `Authorization: <value>` / `X-Api-Key: <value>` / `X-Admin-Secret: <value>` header lines
   // — consume the rest of the line, since a header value like `Bearer <token>` is more
   // than one whitespace-delimited word.
   {
-    pattern: new RegExp(String.raw`\b(authorization|x-api-key|x-admin-secret)(["']?)\s*:\s*${HEADER_VALUE}`, 'gi'),
+    pattern: headerPattern('authorization|x-api-key|x-admin-secret'),
     replace: (_match, [header, quote]) => `${header ?? ''}${quote ?? ''}: [redacted]`,
   },
   // `Cookie: ...` header lines — redact the whole value, since a cookie
   // line typically packs more than one credential.
   {
-    pattern: new RegExp(String.raw`\bcookie(["']?)\s*:\s*${HEADER_VALUE}`, 'gi'),
-    replace: (_match, [quote]) => `Cookie${quote ?? ''}: [redacted]`,
+    pattern: headerPattern('cookie'),
+    replace: (_match, [, quote]) => `Cookie${quote ?? ''}: [redacted]`,
   },
   // Email addresses.
   {
