@@ -102,14 +102,14 @@ const READERS: Readonly<Record<UsageReportView, UsageReportReader>> = {
   daily: unbudgeted(readDailyReport),
   events: unbudgeted(readEventsReport),
   adoption: unbudgeted(readAdoptionReport),
-  breakdown: unbudgeted(readBreakdownReport),
+  breakdown: readBreakdownReport,
   retention: readRetentionReport,
   ratios: readRatiosReport,
 };
 
 /**
  * Rows for a validated query, from the view's aggregate query. The
- * retention and ratios views refuse a range holding more usage rows than `rowBudget`.
+ * retention, ratios and breakdown views refuse a range holding more usage rows than `rowBudget`.
  */
 export async function readUsageReport(
   db: D1Database,

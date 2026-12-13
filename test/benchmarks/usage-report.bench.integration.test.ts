@@ -1,5 +1,5 @@
 /**
- * Query budget benchmark for the budgeted usage reports
+ * Query budget benchmark for the budgeted usage reports (retention, ratios, breakdown)
  * (plans/usage-insights.md, Query budget). Skipped unless USAGE_BENCH=1:
  *
  *   USAGE_BENCH=1 npx vitest run test/benchmarks
@@ -13,7 +13,7 @@
 import { describe, it, expect, beforeAll, inject } from 'vitest';
 import { applyD1Migrations, env } from 'cloudflare:test';
 import { USAGE_RATIO_VERSION_SCOPES, USAGE_REPORT_ROW_BUDGET } from '../../src/constants';
-import { readRatiosReport, readRetentionReport, USAGE_BUDGETED_REPORT_SQL, USAGE_RATIOS } from '../../src/db/usage-report';
+import { readBreakdownReport, readRatiosReport, readRetentionReport, USAGE_BUDGETED_REPORT_SQL, USAGE_RATIOS } from '../../src/db/usage-report';
 import { USAGE_REPORT_FIXTURES, type UsageReportFixture } from '../support/usageReportFixtures';
 
 const MAX_BATCH_MS = 5_000;
@@ -145,6 +145,41 @@ describe.skipIf(!inject('usageBench'))('usage report query budget (local D1)', (
       expect(result.rowsRead.count).toBe(USAGE_REPORT_ROW_BUDGET);
       expect(result.rowsRead.report).toBe(result.rowsRead.count);
     });
+
+    it('serves breakdown inside the budget: the whole batch under 5 s', async () => {
+      const started = Date.now();
+      const result = await readBreakdownReport(env.DB, fixture);
+      const batchMs = Date.now() - started;
+
+      expect(result.ok).toBe(true);
+      expect(batchMs).toBeLessThan(MAX_BATCH_MS);
+    });
+
+    const breakdownResponseFits = fixture.name !== 'singletons-unique-versions';
+
+    (breakdownResponseFits ? it : it.fails)('serves breakdown inside the budget with a response under 1 MB', async () => {
+      const started = Date.now();
+      const result = await readBreakdownReport(env.DB, fixture);
+      const batchMs = Date.now() - started;
+
+      if (!result.ok) {
+        throw new Error('the benchmark timed a refusal');
+      }
+      const bytes = JSON.stringify(result.rows).length;
+      console.log(JSON.stringify({
+        fixture: fixture.name, view: 'breakdown', batchMs, bytes, rows: result.rows.length, rowsRead: result.rowsRead,
+      }));
+      expect(batchMs).toBeLessThan(MAX_BATCH_MS);
+      expect(bytes).toBeLessThan(MAX_RESPONSE_BYTES);
+    });
+
+    it('refuses breakdown at one row under the range\'s size without doing the report work', async () => {
+      const result = await readBreakdownReport(env.DB, fixture, USAGE_REPORT_ROW_BUDGET - 1);
+
+      expect(result.ok).toBe(false);
+      expect(result.rowsRead.count).toBe(USAGE_REPORT_ROW_BUDGET);
+      expect(result.rowsRead.report).toBe(result.rowsRead.count);
+    });
   });
 });
 
@@ -168,6 +203,22 @@ describe('retention query plan', () => {
 
   it('never scans a whole table', async () => {
     expect((await plan()).filter((detail) => /^SCAN (usage_daily|usage_installs|i|d)\b(?!.*USING)/.test(detail))).toEqual([]);
+  });
+});
+
+describe('breakdown query plan', () => {
+  beforeAll(async () => {
+    await applyD1Migrations(env.DB, env.REAL_MIGRATIONS);
+  });
+
+  it('reads usage_daily only by a day range on its primary key', async () => {
+    const steps = (await env.DB.prepare(`EXPLAIN QUERY PLAN ${USAGE_BUDGETED_REPORT_SQL.breakdown.report}`)
+      .bind('2026-11-02', '2026-11-15', USAGE_REPORT_ROW_BUDGET).all<{ detail: string }>())
+      .results.map((step) => step.detail)
+      .filter((detail) => /\busage_daily\b/.test(detail));
+
+    expect(steps.length).toBeGreaterThan(0);
+    steps.forEach((detail) => expect(detail).toMatch(/^SEARCH usage_daily USING (COVERING )?INDEX sqlite_autoindex_usage_daily_1 \(day>\? AND day<\?\)$/));
   });
 });
 

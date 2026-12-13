@@ -14,8 +14,8 @@ describe('hosted benchmark SQL', () => {
   });
 
   it('leaves no unbound parameter in any batch', () => {
-    bench.forEach(({ retention, ratios }) =>
-      expect(retention.served + retention.refused + ratios.served + ratios.refused).not.toMatch(/\?\d/));
+    bench.forEach(({ retention, ratios, breakdown }) =>
+      expect(retention.served + retention.refused + ratios.served + ratios.refused + breakdown.served + breakdown.refused).not.toMatch(/\?\d/));
   });
 
   it('writes the served batch at the row budget and the refused one a row under it, ending yesterday', () => {
@@ -26,12 +26,19 @@ describe('hosted benchmark SQL', () => {
     expect(dense?.refused).toContain('WHEN n > 49999 THEN 0');
   });
 
+  it('writes the breakdown batch guarded by the row budget', () => {
+    const dense = bench.find(({ fixture }) => fixture === 'dense')?.breakdown;
+
+    expect(dense?.served).toContain("WHERE day BETWEEN '2040-05-31' AND '2040-06-30' LIMIT 50000 + 1");
+    expect(dense?.refused).toContain('WHEN n > 49999 THEN 0');
+  });
+
   it('writes the ratios batch with ten version scopes', () => {
     expect(bench[0]?.ratios.served).toContain('ORDER BY rank LIMIT 10');
   });
 
   it('sends each batch as two statements: the count, then the report', () => {
-    bench.flatMap(({ retention, ratios }) => [retention.served, ratios.served])
+    bench.flatMap(({ retention, ratios, breakdown }) => [retention.served, ratios.served, breakdown.served])
       .forEach((batch) => expect(batch.split(';').filter((sql) => sql.trim() !== '')).toHaveLength(2));
   });
 });
