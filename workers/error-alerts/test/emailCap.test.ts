@@ -629,6 +629,17 @@ describe('reserveEmailSlot: stored values that are not a valid window', () => {
     expect(results).toEqual([true, true, true, false, false, false]);
   });
 
+  it('counts a stored count just below a whole number by the same addition as main', async () => {
+    const isolateA = await loadIsolate();
+    const isolateB = await loadIsolate();
+    const store = storeHolding('{"windowStart":0,"count":1.9999999999999998}');
+
+    const first = (await isolateA.reserveEmailSlot(store, 0)).allowed;
+    const second = (await isolateB.reserveEmailSlot(store, 1)).allowed;
+
+    expect([first, second]).toEqual([true, false]);
+  });
+
   it('counts a fractional stored count as the whole sends it covers, as main allows, and stores whole counts', async () => {
     const isolate = await loadIsolate();
     const store = storeHolding(JSON.stringify({ windowStart: 0, count: 1.5 }));
