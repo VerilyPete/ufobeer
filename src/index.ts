@@ -35,7 +35,7 @@ import {
 } from './auth';
 import type { Env, EnrichmentMessage, CleanupMessage } from './types';
 import { ENABLED_STORE_IDS } from './config';
-import { withResponseHeaders } from './context';
+import { withHandlerResponseHeaders, withResponseHeaders } from './context';
 import {
   checkRateLimit,
   getEndpointRateLimitKey,
@@ -464,7 +464,7 @@ export default {
       });
       ctx.waitUntil(writeAuditLog(env.DB, authedContext, request.method, url.pathname, result.response.status));
 
-      return result.response;
+      return withHandlerResponseHeaders(result.response);
     }
 
     // Route: POST /beers/batch
@@ -478,7 +478,7 @@ export default {
         responseTimeMs: Date.now() - authedContext.startTime,
       });
       ctx.waitUntil(writeAuditLog(env.DB, authedContext, request.method, url.pathname, result.status));
-      return result;
+      return withHandlerResponseHeaders(result);
     }
 
     // Route: POST /beers/sync (with stricter per-endpoint rate limiting)
@@ -529,7 +529,7 @@ export default {
         responseTimeMs: Date.now() - authedContext.startTime,
       });
       ctx.waitUntil(writeAuditLog(env.DB, authedContext, request.method, url.pathname, result.status));
-      return result;
+      return withHandlerResponseHeaders(result);
     }
 
     // ========================================================================
@@ -580,7 +580,7 @@ export default {
             failureReason: result.status === 200 ? undefined : extractErrorMessage(body),
           }
         ));
-        return result;
+        return withHandlerResponseHeaders(result);
       }
 
       // Route: GET /admin/dlq/stats
@@ -597,7 +597,7 @@ export default {
             failureReason: result.status === 200 ? undefined : extractErrorMessage(body),
           }
         ));
-        return result;
+        return withHandlerResponseHeaders(result);
       }
 
       // Route: POST /admin/dlq/replay
@@ -627,7 +627,7 @@ export default {
             failureReason: result.status === 200 ? undefined : extractErrorMessage(body),
           }
         ));
-        return result;
+        return withHandlerResponseHeaders(result);
       }
 
       // Route: POST /admin/dlq/acknowledge
@@ -661,7 +661,7 @@ export default {
             failureReason: result.status === 200 ? undefined : extractErrorMessage(body),
           }
         ));
-        return result;
+        return withHandlerResponseHeaders(result);
       }
 
       // Route: POST /admin/enrich/trigger
@@ -697,7 +697,7 @@ export default {
           }
         ));
         console.log(`[admin] enrich_trigger completed: beersQueued=${beersQueued}, skipReason=${skipReason || 'none'}, durationMs=${Date.now() - operationStart}, requestId=${authedContext.requestId}`);
-        return result;
+        return withHandlerResponseHeaders(result);
       }
 
       // Route: POST /admin/cleanup/trigger
@@ -752,7 +752,7 @@ export default {
 
         console.log(`[admin] cleanup_trigger completed: beersQueued=${beersQueued}, mode=${mode}, durationMs=${Date.now() - operationStart}, requestId=${authedContext.requestId}`);
 
-        return result;
+        return withHandlerResponseHeaders(result);
       }
 
       // Admin route not found
