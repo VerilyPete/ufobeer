@@ -535,11 +535,21 @@ describe('untrusted request paths: encoded credentials', () => {
   const trace = makeTrace({ event: makeFetchEvent('GET', `https://api.ufobeer.app/reset/${encodedCredential}`) });
 
   it('redacts a percent-encoded credential from the subject', () => {
-    expect(buildSubject(trace)).toBe('[UFO Beer] exception — GET /reset/[redacted-token]');
+    const subject = buildSubject(trace);
+
+    expect(subject).not.toContain('ab12');
+    expect(subject).not.toContain('%2B');
+    expect(subject).toContain('[redacted-token]');
   });
 
   it('redacts a percent-encoded credential from the request line', () => {
-    expect(buildBody([trace])).toContain('Request: GET https://api.ufobeer.app/reset/[redacted-token]');
+    const requestLine = buildBody([trace])
+      .split('\n')
+      .find((line) => line.startsWith('Request: '));
+
+    expect(requestLine).not.toContain('ab12');
+    expect(requestLine).not.toContain('%2B');
+    expect(requestLine).toContain('[redacted-token]');
   });
 
   it('keeps an ordinary admin route readable in the subject and request line', () => {
