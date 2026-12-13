@@ -47,18 +47,21 @@ function parseState(raw: string | null): WindowState | null {
 }
 
 // In-isolate state. localWindow counts this isolate's own reservations in a
-// window only this isolate starts; observedStoredWindow is the busiest KV
-// window this isolate has read or written, plus its own sends in it. A send
-// must fit both, so a rejected KV write, a failed read or a stored window
-// with an older start can never raise the number of emails this isolate
-// sends in a window. When KV cannot be read at all, this state alone bounds
-// volume — same rationale as cooldown.ts's in-isolate tier.
+// window only this isolate starts; observedWindows holds every still-open KV
+// window this isolate has read or written, plus its own sends in each. A send
+// must fit all of them, so a rejected KV write, a failed read or a stored
+// window with a different start can never raise the number of emails this
+// isolate sends in a window. Only the window KV currently holds (or, when KV
+// holds none, the newest observed one) is written back; older observed
+// windows stay local-only constraints until they expire, so KV's window is
+// never replaced by an older one. When KV cannot be read at all, this state
+// alone bounds volume — same rationale as cooldown.ts's in-isolate tier.
 let localWindow: WindowState | undefined;
-let observedStoredWindow: WindowState | undefined;
+let observedWindows: ReadonlyArray<WindowState> = [];
 
 export function resetFallbackForTesting(): void {
   localWindow = undefined;
-  observedStoredWindow = undefined;
+  observedWindows = [];
 }
 
 const STORE_UNAVAILABLE = Symbol('store-unavailable');
@@ -89,20 +92,27 @@ function openWindow(state: WindowState | null | undefined, now: number): WindowS
   return state;
 }
 
-function busier(a: WindowState, b: WindowState): WindowState {
-  if (a.count !== b.count) return a.count > b.count ? a : b;
-  return a.windowStart >= b.windowStart ? a : b;
+function openWindows(states: ReadonlyArray<WindowState | null | undefined>, now: number): ReadonlyArray<WindowState> {
+  const byStart = states.reduce((windows, state) => {
+    const open = openWindow(state, now);
+    if (open === null) return windows;
+    const known = windows.get(open.windowStart);
+    if (known !== undefined && known.count >= open.count) return windows;
+    return new Map(windows).set(open.windowStart, open);
+  }, new Map<number, WindowState>());
+  return [...byStart.values()];
 }
 
-function busiestOpenWindow(
-  states: ReadonlyArray<WindowState | null | undefined>,
-  now: number,
-): WindowState | null {
-  return states.reduce<WindowState | null>((busiest, state) => {
-    const open = openWindow(state, now);
-    if (open === null) return busiest;
-    return busiest === null ? open : busier(busiest, open);
-  }, null);
+function newest(windows: ReadonlyArray<WindowState>): WindowState | null {
+  return windows.reduce<WindowState | null>(
+    (latest, window) => (latest === null || window.windowStart > latest.windowStart ? window : latest),
+    null,
+  );
+}
+
+function windowToWrite(reserved: ReadonlyArray<WindowState>, live: WindowState | null, now: number): WindowState {
+  const target = live === null ? newest(reserved) : reserved.find((window) => window.windowStart === live.windowStart);
+  return target ?? { windowStart: now, count: 1 };
 }
 
 function isExhausted(state: WindowState | null): boolean {
@@ -125,22 +135,24 @@ function withReservation(state: WindowState | null, now: number): WindowState {
 export async function reserveEmailSlot(store: EmailCapStore, now: number = Date.now()): Promise<EmailCapResult> {
   const read = await readStoredState(store);
   const readFailed = read === STORE_UNAVAILABLE;
-  const stored = busiestOpenWindow([readFailed ? null : read, observedStoredWindow], now);
+  const live = readFailed ? null : openWindow(read, now);
+  const known = openWindows([live, ...observedWindows], now);
   const local = openWindow(localWindow, now);
-  observedStoredWindow = stored ?? undefined;
+  observedWindows = known;
 
-  if (isExhausted(stored) || isExhausted(local)) {
+  if (known.some(isExhausted) || isExhausted(local)) {
     return { allowed: false, degraded: readFailed };
   }
 
   localWindow = withReservation(local, now);
+  const reserved = known.map((window) => withReservation(window, now));
+  observedWindows = reserved;
   if (readFailed) {
-    observedStoredWindow = stored === null ? undefined : withReservation(stored, now);
     return { allowed: true, degraded: true };
   }
 
-  const next = withReservation(stored, now);
-  observedStoredWindow = next;
+  const next = windowToWrite(reserved, live, now);
+  observedWindows = openWindows([next, ...reserved], now);
   const written = await writeState(store, next);
   return { allowed: true, degraded: !written };
 }
