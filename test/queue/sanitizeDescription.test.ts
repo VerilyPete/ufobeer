@@ -64,6 +64,31 @@ describe('sanitizeDescription markup that closes up around removed tags', () => 
   });
 });
 
+describe('sanitizeDescription control characters inside markup', () => {
+  it.each([
+    ['an entity-encoded control character', 'Hazy IPA <&#1;img src=x onerror=alert(1)', 'Hazy IPA'],
+    ['a raw control character', 'Hazy IPA <\u0001img src=x onerror=alert(1)', 'Hazy IPA'],
+    ['a delete character', 'Hazy IPA <&#127;script', 'Hazy IPA'],
+    ['a control character in a comment opener', 'Hazy IPA <&#2;!-- note', 'Hazy IPA'],
+    ['a control character in a closing tag', 'Hazy IPA </&#3;p', 'Hazy IPA'],
+    ['a control character before a complete tag', '<&#1;b>Bold</b> lager', 'Bold lager'],
+    ['only markup', '<&#1;img src=x onerror=alert(1)', ''],
+  ])('removes the markup behind %s', (_case, raw, expected) => {
+    expect(sanitizeDescription(raw)).toBe(expected);
+  });
+
+  it.each([
+    '<&#1;img src=x onerror=alert(1)',
+    '<\u0000<&#1;b>img src=x',
+    'a <&#4;&#5;&#6;img src=x',
+    '&#60;&#7;img src=x onerror=alert(1)',
+  ])('ends with no control character and no tag opening: %j', (raw) => {
+    const cleaned = sanitizeDescription(raw);
+    expect(cleaned).not.toMatch(/<[a-z!/?]/i);
+    expect(cleaned).not.toMatch(/[\u0000-\u0008\u000e-\u001f\u007f]/);
+  });
+});
+
 describe('sanitizeDescription whitespace controls', () => {
   it('reads a vertical tab and a form feed as spaces', () => {
     expect(sanitizeDescription('Hazy\u000bIPA\u000cwith citrus')).toBe('Hazy IPA with citrus');

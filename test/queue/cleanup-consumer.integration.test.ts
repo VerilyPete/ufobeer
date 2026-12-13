@@ -79,6 +79,11 @@ describe('description cleanup consumer (real D1)', () => {
     expect(row?.brew_description_cleaned).toBe('Pours at IBU < 20 and ABV > 5%.');
   });
 
+  it('stores no tag opening when a control character hid the tag from the scanner', async () => {
+    const { row } = await clean('A hazy IPA <&#1;img src=x onerror=alert(1)');
+    expect(row?.brew_description_cleaned).toBe('A hazy IPA.');
+  });
+
   it('queues a beer whose description has no ABV for Perplexity', async () => {
     const { row, sendBatch } = await clean('A crisp, clean pour');
     expect(row).toEqual({ brew_description_cleaned: 'A crisp, clean pour.', cleanup_source: 'deterministic', abv: null });
