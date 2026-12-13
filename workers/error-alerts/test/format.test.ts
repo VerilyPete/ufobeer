@@ -559,3 +559,22 @@ describe('untrusted request paths: encoded credentials', () => {
     expect(buildBody([route])).toContain('Request: POST https://api.ufobeer.app/admin/dlq/acknowledge');
   });
 });
+
+describe('untrusted request paths: Unicode line separators', () => {
+  const separators = [' ', ' ', '\u0085'];
+
+  it.each(separators.map((separator) => ({ code: separator.codePointAt(0)?.toString(16), separator })))(
+    'replaces U+$code in the subject and the request line',
+    ({ separator }) => {
+      const trace = makeTrace({ event: makeFetchEvent('GET', `/x${separator}Bcc: someone`) });
+
+      const requestLine = buildBody([trace])
+        .split('\n')
+        .find((line) => line.startsWith('Request: '));
+
+      expect(buildSubject(trace)).not.toContain(separator);
+      expect(requestLine).not.toContain(separator);
+      expect(requestLine).toContain('Bcc: someone');
+    },
+  );
+});
