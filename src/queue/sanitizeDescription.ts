@@ -9,12 +9,14 @@ import { repairMojibake } from './mojibake';
 import { stripMarkup } from './stripMarkup';
 
 /** C0 control characters and DEL, excluding \t \n \r which are legitimate
- * in free-form beer descriptions. */
+ * in free-form beer descriptions, and \v \f which the whitespace collapse
+ * turns into a space. */
 // Built from numeric char codes (rather than a regex literal with hex
 // escapes) to keep this file's raw bytes unambiguous: C0 controls
 // (0x00-0x1F) minus tab/newline/carriage-return (legitimate in
-// free-form descriptions), plus DEL (0x7F).
-const CONTROL_CHAR_CODES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 127];
+// free-form descriptions) and vertical tab/form feed (read as spaces),
+// plus DEL (0x7F).
+const CONTROL_CHAR_CODES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 127];
 const CONTROL_CHAR_PATTERN = new RegExp('[' + CONTROL_CHAR_CODES.map((c) => String.fromCharCode(c)).join('') + ']');
 
 /**
@@ -44,10 +46,10 @@ export function sanitizeDescription(text: string): string {
   return stripMarkup(
     repairMojibake(decoded)
       .replace(/\\r\\n|\\[rnt]/g, ' ')
-      .replace(/\\(['"])/g, '$1'),
+      .replace(/\\(['"])/g, '$1')
+      .replace(new RegExp(CONTROL_CHAR_PATTERN, 'g'), ''),
   )
     .replace(/\s+/g, ' ')
-    .replace(new RegExp(CONTROL_CHAR_PATTERN, 'g'), '')
     .trim()
     .slice(0, MAX_CLEANED_OUTPUT_LENGTH);
 }
