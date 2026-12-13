@@ -28,9 +28,9 @@ export type EmailCapResult = {
   readonly degraded: boolean;
 };
 
-function wholeCount(count: number): number | null {
+function wholeCount(count: number): number {
   if (count >= MAX_EMAILS_PER_WINDOW) return MAX_EMAILS_PER_WINDOW;
-  if (!Number.isFinite(count) || count < 0) return null;
+  if (count < 0) return 0;
   return Math.floor(count);
 }
 
@@ -39,8 +39,7 @@ function validWindow(parsed: unknown): WindowState | null {
   if (!('windowStart' in parsed) || !('count' in parsed)) return null;
   const { windowStart, count } = parsed;
   if (typeof windowStart !== 'number' || Number.isNaN(windowStart) || typeof count !== 'number') return null;
-  const whole = wholeCount(count);
-  return whole === null ? null : { windowStart, count: whole };
+  return { windowStart, count: wholeCount(count) };
 }
 
 function parseState(raw: string | null): WindowState | null {
