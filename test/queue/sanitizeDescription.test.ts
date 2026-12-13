@@ -23,6 +23,53 @@ describe('sanitizeDescription unclosed markup', () => {
   });
 });
 
+describe('sanitizeDescription quoted attribute values', () => {
+  it.each([
+    ['a less-than sign in a double-quoted value', '<a title="IBU < 20">Smooth lager, 5% ABV.</a>', 'Smooth lager, 5% ABV.'],
+    ['a greater-than sign in a double-quoted value', '<a title="IBU > 20">Smooth lager</a>', 'Smooth lager'],
+    ['a greater-than sign in a single-quoted value', "<a title='IBU > 20'>Smooth lager</a>", 'Smooth lager'],
+    ['both signs across two quoted values', `<span data-x='a < b' class="c > d">Hops</span>`, 'Hops'],
+    ['an unmatched quote, read as a plain character', '<b title="oops>Bold</b> rest', 'Bold rest'],
+    ['a quote that is not an attribute value', "<b it's>Bold</b> and don't", "Bold and don't"],
+    ['a less-than sign inside a comment', '<!-- IBU < 20 -->Smooth lager', 'Smooth lager'],
+    ['a greater-than sign inside a comment', '<!-- a > b -->Smooth lager', 'Smooth lager'],
+  ])('strips a tag with %s', (_case, raw, expected) => {
+    expect(sanitizeDescription(raw)).toBe(expected);
+  });
+});
+
+describe('sanitizeDescription prose with comparison signs', () => {
+  it.each([
+    ['a less-than comparison', 'Pours at IBU < 20', 'Pours at IBU < 20'],
+    ['a heart', 'Rated <3 by regulars', 'Rated <3 by regulars'],
+    ['a greater-than comparison', 'Strength ABV > 5%', 'Strength ABV > 5%'],
+    ['both comparisons', 'IBU < 20 and ABV > 5%', 'IBU < 20 and ABV > 5%'],
+    ['both comparisons around markup', '<p>IBU < 20 and <b>ABV</b> > 5%</p>', 'IBU < 20 and ABV > 5%'],
+  ])('keeps %s', (_case, raw, expected) => {
+    expect(sanitizeDescription(raw)).toBe(expected);
+  });
+});
+
+describe('sanitizeDescription markup that closes up around removed tags', () => {
+  it.each([
+    ['a less-than sign before a removed tag', '<<b>img src=x onerror=alert(1)'],
+    ['nested less-than signs', 'Hazy <<<b>b>b>img src=x onerror=alert(1)'],
+    ['a less-than sign before a removed comment', 'Hazy <<!-- x -->!-- y'],
+  ])('leaves no tag opening after %s', (_case, raw) => {
+    expect(sanitizeDescription(raw)).not.toMatch(/<[a-z!/?]/i);
+  });
+
+  it('keeps the text before such a tag', () => {
+    expect(sanitizeDescription('Hazy IPA <<b>img src=x onerror=alert(1)')).toBe('Hazy IPA');
+  });
+});
+
+describe('sanitizeDescription whitespace controls', () => {
+  it('reads a vertical tab and a form feed as spaces', () => {
+    expect(sanitizeDescription('Hazy\u000bIPA\u000cwith citrus')).toBe('Hazy IPA with citrus');
+  });
+});
+
 describe('sanitizeDescription cost', () => {
   it.each([
     ['bare less-than signs', '<'],
