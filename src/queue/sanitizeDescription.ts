@@ -6,6 +6,7 @@
 
 import { MAX_CLEANED_OUTPUT_LENGTH } from '../constants';
 import { repairMojibake } from './mojibake';
+import { stripMarkup } from './stripMarkup';
 
 /** C0 control characters and DEL, excluding \t \n \r which are legitimate
  * in free-form beer descriptions. */
@@ -40,12 +41,11 @@ export function sanitizeDescription(text: string): string {
   // ("M&#195;&#164;rzen"), and before the whitespace collapse, which would
   // turn a mangled non-breaking space ("Â" + U+00A0) into "Â ". Repair only
   // ever yields non-ASCII, so it cannot reintroduce markup.
-  return repairMojibake(decoded)
-    .replace(/\\r\\n|\\[rnt]/g, ' ')
-    .replace(/\\(['"])/g, '$1')
-    .replace(/<\/?(?:p|div|br)\b[^<>]*>/gi, ' ')
-    .replace(/<[^<>]*>/g, '')
-    .replace(/<[a-z!/?][^<]*/gi, '')
+  return stripMarkup(
+    repairMojibake(decoded)
+      .replace(/\\r\\n|\\[rnt]/g, ' ')
+      .replace(/\\(['"])/g, '$1'),
+  )
     .replace(/\s+/g, ' ')
     .replace(new RegExp(CONTROL_CHAR_PATTERN, 'g'), '')
     .trim()
