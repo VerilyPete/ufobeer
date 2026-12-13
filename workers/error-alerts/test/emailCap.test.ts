@@ -161,3 +161,69 @@ describe('reserveEmailSlot: store rejects writes', () => {
     expect(result).toEqual({ allowed: true, degraded: true });
   });
 });
+
+type StoreMode = { readonly readFails: boolean; readonly writeFails: boolean };
+
+function makeSwitchableStore(initial: string): EmailCapStore & { mode: StoreMode } {
+  const data = new Map<string, string>([['email-cap:window', initial]]);
+  return {
+    mode: { readFails: false, writeFails: false },
+    async get(key: string) {
+      if (this.mode.readFails) throw new Error('KV unavailable');
+      return data.get(key) ?? null;
+    },
+    async put(key: string, value: string) {
+      if (this.mode.writeFails) throw new Error('KV PUT failed: 429 Too Many Requests');
+      data.set(key, value);
+    },
+  };
+}
+
+const SECOND = 1000;
+
+describe('reserveEmailSlot: KV recovering and failing again', () => {
+  it('keeps this isolate’s own reservation window when a stored window with an older start is read', async () => {
+    const store = makeSwitchableStore(JSON.stringify({ windowStart: 0, count: 1 }));
+    const reserveAt = async (seconds: number, mode: StoreMode): Promise<boolean> => {
+      store.mode = mode;
+      return (await reserveEmailSlot(store, seconds * SECOND)).allowed;
+    };
+    const readFails = { readFails: true, writeFails: false };
+
+    const results = [
+      await reserveAt(290, readFails),
+      await reserveAt(291, { readFails: false, writeFails: true }),
+      await reserveAt(292, readFails),
+      await reserveAt(300, readFails),
+      await reserveAt(301, readFails),
+      await reserveAt(302, readFails),
+    ];
+
+    expect(results).toEqual([true, true, true, false, false, false]);
+  });
+
+  it('remembers a stored window it found exhausted when later reads fail', async () => {
+    const store = makeSwitchableStore(JSON.stringify({ windowStart: 0, count: MAX_EMAILS_PER_WINDOW }));
+
+    const first = await reserveEmailSlot(store, 10 * SECOND);
+    store.mode = { readFails: true, writeFails: false };
+    const afterReadFailure = [
+      await reserveEmailSlot(store, 11 * SECOND),
+      await reserveEmailSlot(store, 12 * SECOND),
+      await reserveEmailSlot(store, 13 * SECOND),
+    ];
+
+    expect(first.allowed).toBe(false);
+    expect(afterReadFailure.map((result) => result.allowed)).toEqual([false, false, false]);
+  });
+
+  it('allows sends again once the remembered exhausted window has expired', async () => {
+    const store = makeSwitchableStore(JSON.stringify({ windowStart: 0, count: MAX_EMAILS_PER_WINDOW }));
+
+    await reserveEmailSlot(store, 10 * SECOND);
+    store.mode = { readFails: true, writeFails: false };
+    const afterExpiry = await reserveEmailSlot(store, COOLDOWN_MS);
+
+    expect(afterExpiry).toEqual({ allowed: true, degraded: true });
+  });
+});
