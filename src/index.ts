@@ -235,27 +235,6 @@ export default {
       return handleHealthCheck(env);
     }
 
-    // Restrict fresh=true (GET /beers cache bypass) to admin-authenticated
-    // callers. A normal — or absent — mobile credential must not be able to
-    // force a Flying Saucer refetch plus D1 write on every request; verified
-    // zero client impact (the mobile app never sends `fresh`). Checked before
-    // the general API-key gate below so a caller with no key at all and a
-    // caller with a plain app key both get the same 403 here, rather than
-    // the no-key case surfacing as a 401 that leaks nothing about `fresh`.
-    // The cron/scheduled path is unaffected — it calls refreshTaplistForStore()
-    // directly and never goes through this HTTP route.
-    if (url.pathname === '/beers' && url.searchParams.get('fresh') === 'true') {
-      const freshAuth = await authorizeAdmin(request, env, requestContext);
-      if (!freshAuth.authorized) {
-        return respond(
-          { error: 'fresh=true requires admin credentials', requestId: requestContext.requestId },
-          403,
-          {},
-          'fresh bypass denied'
-        );
-      }
-    }
-
     // Authenticate
     const authResult = await validateApiKey(request, env, requestContext);
     if (!authResult.valid) {
@@ -271,6 +250,30 @@ export default {
       clientIdentifier: authResult.apiKeyHash ?? requestContext.clientIdentifier,
     };
     const respondAuthed = respondAs(authedContext);
+
+    // Restrict fresh=true (GET /beers cache bypass) to admin-authenticated
+    // callers. A normal mobile credential must not be able to force a Flying
+    // Saucer refetch plus D1 write on every request; verified zero client
+    // impact (the mobile app never sends `fresh`). The cron/scheduled path is
+    // unaffected — it calls refreshTaplistForStore() directly and never goes
+    // through this HTTP route.
+    const freshRequested = url.pathname === '/beers' && url.searchParams.get('fresh') === 'true';
+    const freshAdminSecretHash = freshRequested ? await hashApiKey(request.headers.get('X-Admin-Secret') || '') : '';
+    if (freshRequested) {
+      const freshAuth = await authorizeAdmin(request, env, authedContext);
+      if (!freshAuth.authorized) {
+        ctx.waitUntil(writeAdminAuditLog(
+          env.DB, authedContext, 'beers_fresh_denied', {}, freshAdminSecretHash,
+          { statusCode: 403, outcome: 'denied', failureReason: freshAuth.error }
+        ));
+        return respondAuthed(
+          { error: 'fresh=true requires admin credentials', requestId: authedContext.requestId },
+          403,
+          {},
+          'fresh bypass denied'
+        );
+      }
+    }
 
     // Route: GET /reports/usage (Grafana). The report token is checked
     // before its limiter, so the app's shipped API key alone can't spend the
@@ -449,7 +452,6 @@ export default {
       }
 
       storeIdForAnalytics = storeId;
-      const freshRequested = url.searchParams.get('fresh') === 'true';
       const result = await handleBeerList(request, env, ctx, rateLimitHeaders, authedContext, storeId, freshRequested);
       beersReturnedCount = result.beersReturned;
       upstreamLatency = result.upstreamLatencyMs;
@@ -466,6 +468,12 @@ export default {
         cacheOutcome: result.cacheOutcome,
       });
       ctx.waitUntil(writeAuditLog(env.DB, authedContext, request.method, url.pathname, result.response.status));
+      if (freshRequested) {
+        ctx.waitUntil(writeAdminAuditLog(
+          env.DB, authedContext, 'beers_fresh', { store_id: storeId }, freshAdminSecretHash,
+          { statusCode: result.response.status, outcome: result.response.status === 200 ? 'success' : 'failed' }
+        ));
+      }
 
       return result.response;
     }
