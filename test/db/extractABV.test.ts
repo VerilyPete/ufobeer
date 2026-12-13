@@ -205,6 +205,7 @@ describe('extractABV cost', () => {
     ['bare less-than signs', '<'],
     ['unclosed tags', '<a '],
     ['qualified labelled percentages', 'under 5% ABV '],
+    ['arrows before out-of-range labelled percentages', '-> 50% ABV '],
   ])('grows linearly with input made of %s', (_case, unit) => {
     const { grownMs, budgetMs } = scalingBudgetMs((size) => extractABV(unit.repeat(size)), 3_000);
     expect(grownMs).toBeLessThan(budgetMs);
