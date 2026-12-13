@@ -79,6 +79,11 @@ describe('description cleanup consumer (real D1)', () => {
     expect(row).toEqual({ brew_description_cleaned: "It's a lager, 5% ABV.", cleanup_source: 'deterministic', abv: 5 });
   });
 
+  it('stores a broken-heart emoticon and the ABV after it', async () => {
+    const { row } = await clean('A </3 smooth lager, 5% ABV.');
+    expect(row).toEqual({ brew_description_cleaned: 'A </3 smooth lager, 5% ABV.', cleanup_source: 'deterministic', abv: 5 });
+  });
+
   it('stores both comparison signs of a description that contains no markup', async () => {
     const { row } = await clean('Pours at IBU < 20 and ABV > 5%');
     expect(row?.brew_description_cleaned).toBe('Pours at IBU < 20 and ABV > 5%.');

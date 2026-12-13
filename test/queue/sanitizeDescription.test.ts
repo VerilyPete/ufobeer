@@ -60,6 +60,25 @@ describe('sanitizeDescription an attribute quote that closes in later prose', ()
   });
 });
 
+describe('sanitizeDescription a less-than sign and slash before no tag name', () => {
+  it.each([
+    ['a broken heart before an ABV', 'A </3 smooth lager, 5% ABV.'],
+    ['a broken heart mid-sentence', 'Heartbroken </3 when the keg ran dry'],
+    ['a broken heart at the start', '</3 smooth lager'],
+  ])('keeps %s', (_case, raw) => {
+    expect(sanitizeDescription(raw)).toBe(raw);
+  });
+
+  it.each([
+    ['a closing tag', 'A </P> lager', 'A lager'],
+    ['an empty closing tag', 'A </> lager', 'A lager'],
+    ['a space before the tag name', 'A </ p> lager', 'A lager'],
+    ['a digit, closed by a greater-than sign', 'A </3 lager > ok', 'A ok'],
+  ])('removes %s, as main does', (_case, raw, expected) => {
+    expect(sanitizeDescription(raw)).toBe(expected);
+  });
+});
+
 describe('sanitizeDescription prose with comparison signs', () => {
   it.each([
     ['a less-than comparison', 'Pours at IBU < 20', 'Pours at IBU < 20'],
@@ -135,6 +154,7 @@ describe('sanitizeDescription cost', () => {
     ['quoted greater-than signs before an unclosed tail', "<a b='>' c=d e"],
     ['quoted greater-than signs inside well-formed tags', `<a b='>' c="<d e='>">`],
     ['nested quoted greater-than signs', `<a b='><c d="><e f='>`],
+    ['broken hearts', '</3 '],
   ])('grows linearly with input made of %s', (_case, unit) => {
     const { grownMs, budgetMs } = scalingBudgetMs((size) => sanitizeDescription(unit.repeat(size)), 3_000);
     expect(grownMs).toBeLessThan(budgetMs);
