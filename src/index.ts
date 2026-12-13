@@ -497,7 +497,10 @@ export default {
       }
 
       storeIdForAnalytics = storeId;
-      const result = await handleBeerList(request, env, ctx, rateLimitHeaders, authedContext, storeId, freshRequested);
+      const result = await handleBeerList(request, env, ctx, rateLimitHeaders, authedContext, storeId, freshRequested).catch((error: unknown) => {
+        auditFresh(500, 'failed', { store_id: storeId });
+        throw error;
+      });
       beersReturnedCount = result.beersReturned;
       upstreamLatency = result.upstreamLatencyMs;
 
