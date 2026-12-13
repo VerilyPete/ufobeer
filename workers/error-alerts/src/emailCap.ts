@@ -29,9 +29,11 @@ export type EmailCapResult = {
 };
 
 function wholeCount(count: number): number {
-  if (count >= MAX_EMAILS_PER_WINDOW) return MAX_EMAILS_PER_WINDOW;
-  if (count < 0) return 0;
-  return Math.floor(count);
+  const allowedSends = Array.from({ length: MAX_EMAILS_PER_WINDOW }).reduce<{ readonly value: number; readonly sends: number }>(
+    (progress) => (progress.value < MAX_EMAILS_PER_WINDOW ? { value: progress.value + 1, sends: progress.sends + 1 } : progress),
+    { value: count, sends: 0 },
+  ).sends;
+  return MAX_EMAILS_PER_WINDOW - allowedSends;
 }
 
 function validWindow(parsed: unknown): WindowState | null {
