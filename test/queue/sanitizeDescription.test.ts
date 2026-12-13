@@ -15,6 +15,10 @@ describe('sanitizeDescription unclosed markup', () => {
     expect(sanitizeDescription(raw)).toBe(expected);
   });
 
+  it('stops an unclosed tag at the next less-than sign', () => {
+    expect(sanitizeDescription('Hazy <b and more, IBU < 20 here')).toBe('Hazy < 20 here');
+  });
+
   it.each([
     ['a heart', 'Rated <3 by regulars', 'Rated <3 by regulars'],
     ['a comparison', 'Pours at < 20 IBU', 'Pours at < 20 IBU'],
@@ -33,6 +37,8 @@ describe('sanitizeDescription quoted attribute values', () => {
     ['a quote that is not an attribute value', "<b it's>Bold</b> and don't", "Bold and don't"],
     ['a less-than sign inside a comment', '<!-- IBU < 20 -->Smooth lager', 'Smooth lager'],
     ['a greater-than sign inside a comment', '<!-- a > b -->Smooth lager', 'Smooth lager'],
+    ['an empty comment', 'Smooth<!-->lager', 'Smoothlager'],
+    ['a quote right after a closed quoted value', `<a x="1"'>Bold</a> don't`, "Bold don't"],
   ])('strips a tag with %s', (_case, raw, expected) => {
     expect(sanitizeDescription(raw)).toBe(expected);
   });
