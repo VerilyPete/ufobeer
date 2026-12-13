@@ -48,7 +48,7 @@ function endOfAttributeValue(text: string, from: number): number | undefined {
     const close = text.indexOf(character, from + 1);
     return close === -1 ? undefined : close + 1;
   }
-  const end = skipWhile(text, from, (next) => UNQUOTED_VALUE_CHARACTER.test(next));
+  const end = skipWhile(text, from, (next) => UNQUOTED_VALUE_CHARACTER.test(next) && !isQuoteStandIn(next));
   return end === from ? undefined : end;
 }
 
