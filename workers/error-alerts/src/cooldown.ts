@@ -66,11 +66,17 @@ function parseEntry(raw: string | null): CooldownEntry | null {
 
 export const MAX_TRACKED_KEYS = 1000;
 
-type OverflowSender = { readonly key: string; readonly lastSent: number };
+type LocalEntry = CooldownEntry & { readonly unpersistedSend: number | undefined };
+
+type OverflowSender = {
+  readonly key: string;
+  readonly lastSent: number;
+  readonly unpersistedSend: number | undefined;
+};
 
 type OverflowState = { readonly sender: OverflowSender | undefined; readonly entry: CooldownEntry };
 
-const isolateState = new Map<string, CooldownEntry>();
+const isolateState = new Map<string, LocalEntry>();
 let overflowState: OverflowState | undefined;
 
 export function resetFallbackForTesting(): void {
@@ -94,27 +100,49 @@ function canTrack(key: string, now: number): boolean {
   return isolateState.size < MAX_TRACKED_KEYS;
 }
 
-function localEntry(key: string, tracked: boolean): CooldownEntry | undefined {
-  if (!tracked) return overflowState?.entry;
-  const own = isolateState.get(key);
+function senderFor(key: string): OverflowSender | undefined {
   const sender = overflowState?.sender;
-  if (own !== undefined || sender?.key !== key) return own;
-  return { lastSent: sender.lastSent, suppressedCount: 0 };
+  return sender?.key === key ? sender : undefined;
+}
+
+function localEntry(key: string, tracked: boolean): LocalEntry | undefined {
+  const sender = senderFor(key);
+  if (!tracked) {
+    const shared = overflowState?.entry;
+    return shared === undefined ? undefined : { ...shared, unpersistedSend: sender?.unpersistedSend };
+  }
+  const own = isolateState.get(key);
+  if (own !== undefined || sender === undefined) return own;
+  return { lastSent: sender.lastSent, suppressedCount: 0, unpersistedSend: sender.unpersistedSend };
+}
+
+function nextSender(options: {
+  readonly key: string;
+  readonly sent: boolean;
+  readonly entry: LocalEntry;
+}): OverflowSender | undefined {
+  const { key, sent, entry } = options;
+  if (sent) return { key, lastSent: entry.lastSent, unpersistedSend: entry.unpersistedSend };
+  const previous = overflowState?.sender;
+  if (previous?.key !== key) return previous;
+  return { ...previous, unpersistedSend: entry.unpersistedSend };
 }
 
 function recordLocal(options: {
   readonly key: string;
   readonly tracked: boolean;
   readonly sent: boolean;
-  readonly entry: CooldownEntry;
+  readonly entry: LocalEntry;
 }): void {
-  const { key, tracked, sent, entry } = options;
+  const { key, tracked, entry } = options;
   if (tracked) {
     isolateState.set(key, entry);
     return;
   }
-  const sender = sent ? { key, lastSent: entry.lastSent } : overflowState?.sender;
-  overflowState = { sender, entry };
+  overflowState = {
+    sender: nextSender(options),
+    entry: { lastSent: entry.lastSent, suppressedCount: entry.suppressedCount },
+  };
 }
 
 export function trackedKeyCountForTesting(): number {
@@ -123,10 +151,9 @@ export function trackedKeyCountForTesting(): number {
 
 const STORE_UNAVAILABLE = Symbol('store-unavailable');
 
-async function readStoredEntry(
-  store: CooldownStore,
-  storedKey: string,
-): Promise<CooldownEntry | null | typeof STORE_UNAVAILABLE> {
+type StoredRead = CooldownEntry | null | typeof STORE_UNAVAILABLE;
+
+async function readStoredEntry(store: CooldownStore, storedKey: string): Promise<StoredRead> {
   try {
     return parseEntry(await store.get(storedKey));
   } catch (err) {
@@ -135,9 +162,9 @@ async function readStoredEntry(
   }
 }
 
-async function writeSend(store: CooldownStore, storedKey: string, now: number): Promise<boolean> {
+async function writeSend(store: CooldownStore, storedKey: string, sentAt: number): Promise<boolean> {
   try {
-    await store.put(storedKey, JSON.stringify({ lastSent: now, suppressedCount: 0 }), {
+    await store.put(storedKey, JSON.stringify({ lastSent: sentAt, suppressedCount: 0 }), {
       expirationTtl: COOLDOWN_TTL_SECONDS,
     });
     return true;
@@ -145,6 +172,18 @@ async function writeSend(store: CooldownStore, storedKey: string, now: number): 
     console.error('Cooldown store write failed; cooldown held in-isolate only', err);
     return false;
   }
+}
+
+function sendToPersist(options: {
+  readonly unpersistedSend: number | undefined;
+  readonly stored: StoredRead;
+  readonly now: number;
+}): number | undefined {
+  const { unpersistedSend, stored, now } = options;
+  if (unpersistedSend === undefined || stored === STORE_UNAVAILABLE) return undefined;
+  if (now - unpersistedSend >= COOLDOWN_MS) return undefined;
+  if (stored !== null && stored.lastSent >= unpersistedSend) return undefined;
+  return unpersistedSend;
 }
 
 function latestSend(entries: ReadonlyArray<CooldownEntry | null | undefined>): number | null {
@@ -158,9 +197,12 @@ function latestSend(entries: ReadonlyArray<CooldownEntry | null | undefined>): n
  * Tail Workers run per-isolate and per-location, so an in-memory Map only
  * ever holds the cooldown within one warm isolate.
  *
- * KV is written only when an alert is sent, never while one is suppressed,
- * so a suppressed burst costs no KV writes. The number of suppressed alerts
- * reported in the next email is counted in-isolate.
+ * KV is written when an alert is sent. While one is suppressed, KV is
+ * written at most once: when a send this isolate made could not be stored
+ * (KV unreadable or the write rejected) and KV is readable again without
+ * it, the original send time is stored so other isolates see the cooldown.
+ * The number of suppressed alerts reported in the next email is counted
+ * in-isolate.
  *
  * Degrades rather than fails safe-by-silence: if the KV read throws, this
  * uses the in-isolate cooldown above instead of suppressing outright. A KV
@@ -182,11 +224,19 @@ export async function checkCooldown(
 
   if (lastSent !== null && now - lastSent < COOLDOWN_MS) {
     const suppressedCount = (local?.suppressedCount ?? 0) + 1;
-    recordLocal({ key, tracked, sent: false, entry: { lastSent, suppressedCount } });
+    const toPersist = sendToPersist({ unpersistedSend: local?.unpersistedSend, stored, now });
+    const unpersistedSend = readFailed ? local?.unpersistedSend : undefined;
+    recordLocal({ key, tracked, sent: false, entry: { lastSent, suppressedCount, unpersistedSend } });
+    if (toPersist !== undefined) await writeSend(store, storedKey, toPersist);
     return { shouldSend: false, suppressedCount, degraded: readFailed };
   }
 
-  recordLocal({ key, tracked, sent: true, entry: { lastSent: now, suppressedCount: 0 } });
+  recordLocal({
+    key,
+    tracked,
+    sent: true,
+    entry: { lastSent: now, suppressedCount: 0, unpersistedSend: now },
+  });
   const written = readFailed ? false : await writeSend(store, storedKey, now);
   return { shouldSend: true, suppressedCount: local?.suppressedCount ?? 0, degraded: !written };
 }
