@@ -592,7 +592,7 @@ async function reservationsAt(raw: string, seconds: ReadonlyArray<number>): Prom
 }
 
 describe('reserveEmailSlot: stored values that are not a valid window', () => {
-  it('treats a negative stored count as no window, allowing no more across isolates than a fresh window does', async () => {
+  it('treats a negative stored count as an empty window, allowing no more across isolates than a fresh window does', async () => {
     const isolateA = await loadIsolate();
     const isolateB = await loadIsolate();
     const reserve = reserverFor(storeHolding(JSON.stringify({ windowStart: 0, count: -2 })));
@@ -608,13 +608,25 @@ describe('reserveEmailSlot: stored values that are not a valid window', () => {
     expect(results).toEqual([true, true, true, false, false]);
   });
 
-  it('opens a new window at the reservation when the stored count is negative', async () => {
+  it('keeps the stored start when the stored count is negative', async () => {
     const isolate = await loadIsolate();
     const store = storeHolding(JSON.stringify({ windowStart: 0, count: -2 }));
 
     await isolate.reserveEmailSlot(store, 10 * SECOND);
 
-    expect(storedWindow(store)).toEqual({ windowStart: 10 * SECOND, count: 1 });
+    expect(storedWindow(store)).toEqual({ windowStart: 0, count: 1 });
+  });
+
+  it('never opens a window that outlasts main\'s when the stored count is negative', async () => {
+    const results = await reservationsAt(JSON.stringify({ windowStart: 0, count: -1 }), [1, 300, 301, 302, 303]);
+
+    expect(results).toEqual([true, true, true, true, false]);
+  });
+
+  it('keeps a future-dated start when the stored count is negative', async () => {
+    const results = await reservationsAt(JSON.stringify({ windowStart: 1000 * SECOND, count: -1 }), [1, 2, 3, 301, 302, 303]);
+
+    expect(results).toEqual([true, true, true, false, false, false]);
   });
 
   it('counts a fractional stored count as the whole sends it covers, as main allows, and stores whole counts', async () => {
