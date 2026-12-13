@@ -93,3 +93,59 @@ describe('GET /beers?fresh=true', () => {
     expect(JSON.parse(rows[0]?.error ?? '{}')).toMatchObject({ outcome: 'failed' });
   });
 });
+
+async function rateLimitKeys(): Promise<readonly string[]> {
+  return (await env.DB.prepare('SELECT client_identifier FROM rate_limits ORDER BY client_identifier')
+    .all<{ client_identifier: string }>()).results.map((row) => row.client_identifier);
+}
+
+describe('a known path with the wrong method', () => {
+  it.each([
+    ['PUT', '/beers?sid=13879', 'GET'],
+    ['POST', '/beers?sid=13879', 'GET'],
+    ['GET', '/beers/batch', 'POST'],
+    ['GET', '/beers/sync', 'POST'],
+    ['GET', '/usage', 'POST'],
+    ['PUT', '/usage', 'POST'],
+    ['POST', '/reports/usage', 'GET'],
+  ])('answers %s %s with 405 Allow: %s and spends only the pre-auth bucket', async (method, path, allow) => {
+    const response = await invoke(path, { method, headers: { 'X-API-Key': API_KEY } });
+
+    expect(response.status).toBe(405);
+    expect(response.headers.get('Allow')).toBe(allow);
+    expect(await response.json()).toMatchObject({ error: 'Method Not Allowed' });
+    expect(await rateLimitKeys()).toEqual([`preauth:${CLIENT_IP}`]);
+  });
+
+  it.each([
+    ['GET', '/admin/dlq/replay', 'POST'],
+    ['GET', '/admin/dlq/acknowledge', 'POST'],
+    ['GET', '/admin/enrich/trigger', 'POST'],
+    ['GET', '/admin/cleanup/trigger', 'POST'],
+    ['POST', '/admin/dlq', 'GET'],
+    ['POST', '/admin/dlq/stats', 'GET'],
+  ])('answers an admin %s %s with 405 Allow: %s once the admin secret is valid', async (method, path, allow) => {
+    const response = await invoke(path, { method, headers: { 'X-API-Key': API_KEY, 'X-Admin-Secret': ADMIN_SECRET } });
+
+    expect(response.status).toBe(405);
+    expect(response.headers.get('Allow')).toBe(allow);
+  });
+
+  it('still answers 403 to a wrong-method admin request without the admin secret', async () => {
+    const response = await quietly(() => invoke('/admin/dlq/replay', { headers: { 'X-API-Key': API_KEY } }));
+
+    expect(response.status).toBe(403);
+  });
+
+  it('still answers 401 to a wrong-method request without an API key', async () => {
+    const response = await invoke('/usage');
+
+    expect(response.status).toBe(401);
+  });
+
+  it('still answers 404 to an unknown path', async () => {
+    const response = await invoke('/no-such-route', { headers: { 'X-API-Key': API_KEY } });
+
+    expect(response.status).toBe(404);
+  });
+});
