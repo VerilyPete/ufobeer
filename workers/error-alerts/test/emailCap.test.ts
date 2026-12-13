@@ -535,6 +535,86 @@ describe('reserveEmailSlot: stored windows that start in the future', () => {
   });
 });
 
+function storeHolding(raw: string): ReturnType<typeof makeModalStore> {
+  const store = makeModalStore();
+  store.data.set('email-cap:window', raw);
+  return store;
+}
+
+async function reservationsAt(raw: string, seconds: ReadonlyArray<number>): Promise<ReadonlyArray<boolean>> {
+  const isolate = await loadIsolate();
+  const reserve = reserverFor(storeHolding(raw));
+  const results = [];
+  for (const at of seconds) results.push(await reserve(isolate, at, HEALTHY));
+  return results;
+}
+
+describe('reserveEmailSlot: stored values that are not a valid window', () => {
+  it('treats a negative stored count as no window, allowing no more across isolates than a fresh window does', async () => {
+    const isolateA = await loadIsolate();
+    const isolateB = await loadIsolate();
+    const reserve = reserverFor(storeHolding(JSON.stringify({ windowStart: 0, count: -2 })));
+
+    const results = [
+      await reserve(isolateA, 10, HEALTHY),
+      await reserve(isolateA, 11, HEALTHY),
+      await reserve(isolateA, 12, HEALTHY),
+      await reserve(isolateB, 13, HEALTHY),
+      await reserve(isolateB, 14, HEALTHY),
+    ];
+
+    expect(results).toEqual([true, true, true, false, false]);
+  });
+
+  it('opens a new window at the reservation when the stored count is negative', async () => {
+    const isolate = await loadIsolate();
+    const store = storeHolding(JSON.stringify({ windowStart: 0, count: -2 }));
+
+    await isolate.reserveEmailSlot(store, 10 * SECOND);
+
+    expect(storedWindow(store)).toEqual({ windowStart: 10 * SECOND, count: 1 });
+  });
+
+  it('counts a fractional stored count as the whole sends it covers, as main allows, and stores whole counts', async () => {
+    const isolate = await loadIsolate();
+    const store = storeHolding(JSON.stringify({ windowStart: 0, count: 1.5 }));
+    const reserve = reserverFor(store);
+
+    const first = await reserve(isolate, 10, HEALTHY);
+    const stored = storedWindow(store);
+    const rest = [await reserve(isolate, 11, HEALTHY), await reserve(isolate, 12, HEALTHY)];
+
+    expect(stored).toEqual({ windowStart: 0, count: 2 });
+    expect([first, ...rest]).toEqual([true, true, false]);
+  });
+
+  it('denies, as main does, when the stored count is far above the cap or not finite', async () => {
+    const huge = await reservationsAt(JSON.stringify({ windowStart: 0, count: 1_000_000_000 }), [10]);
+    const infinite = await reservationsAt('{"windowStart":0,"count":1e999}', [10]);
+
+    expect([...huge, ...infinite]).toEqual([false, false]);
+  });
+
+  it('treats a stored value whose fields are not numbers as no window, as main does', async () => {
+    const results = await reservationsAt('{"windowStart":"0","count":3}', [10]);
+
+    expect(results).toEqual([true]);
+  });
+
+  it('reads a stored start of negative infinity as an expired window and of positive infinity as a window in the future', async () => {
+    const expired = await reservationsAt('{"windowStart":-1e999,"count":3}', [10]);
+    const future = await reservationsAt('{"windowStart":1e999,"count":3}', [10]);
+
+    expect([...expired, ...future]).toEqual([true, false]);
+  });
+
+  it('reads a negative stored start by the same arithmetic as main', async () => {
+    const results = await reservationsAt(JSON.stringify({ windowStart: -1000, count: 3 }), [0, 298, 299]);
+
+    expect(results).toEqual([false, false, true]);
+  });
+});
+
 function seededRandom(seed: number): () => number {
   const state = { value: seed >>> 0 };
   return () => {
