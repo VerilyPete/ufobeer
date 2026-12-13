@@ -218,6 +218,10 @@ wrangler secret put USAGE_REPORT_TOKEN  # Bearer token for GET /reports/usage (G
   returns claims older than `DLQ_REPLAY_CLAIM_STALE_MS` to `pending`
   (`releaseStaleReplayClaims`). Replay never re-opens a beer that already has
   an ABV or is skipped; those entries are reported in `skipped_resolved`
+- A Perplexity redirect (3xx) skips the retries: the consumer stores the message with `storeDlqMessage`
+  (failure reason `Perplexity redirect: HTTP <status>`), which parks the beer as `failed`, then acknowledges.
+  If that write fails it always retries and never acknowledges, so the queue's own retries run out and the
+  message goes to `beer-enrichment-dlq`
 - Prevents message loss while enabling debugging
 
 ### Stores
