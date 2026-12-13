@@ -94,6 +94,14 @@ describe('description cleanup consumer (real D1)', () => {
     expect(row?.brew_description_cleaned).toBe('Pours at IBU < 20 and ABV > 5%.');
   });
 
+  it.each([
+    ['raw', 'Malt<Hops. Dry hopped with Citra, 6.5% ABV.', 'Malt<Hops. Dry hopped with Citra, 6.5% ABV.'],
+    ['encoded', 'Malt &lt;Hops. Dry hopped with Citra, 6.5% ABV.', 'Malt <Hops. Dry hopped with Citra, 6.5% ABV.'],
+  ])('stores the whole description and its ABV when a less-than sign, %s, comes before a word that names no element', async (_case, description, cleaned) => {
+    const { row } = await clean(description);
+    expect(row).toEqual({ brew_description_cleaned: cleaned, cleanup_source: 'deterministic', abv: 6.5 });
+  });
+
   it('stores no tag opening when a control character hid the tag from the scanner', async () => {
     const { row } = await clean('A hazy IPA <&#1;img src=x onerror=alert(1)');
     expect(row?.brew_description_cleaned).toBe('A hazy IPA.');

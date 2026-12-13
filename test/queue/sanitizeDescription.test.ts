@@ -27,6 +27,38 @@ describe('sanitizeDescription unclosed markup', () => {
   });
 });
 
+describe('sanitizeDescription a less-than sign before a word that names no element', () => {
+  it.each([
+    ['a word run into the text', 'Malt<Hops. Dry hopped with Citra, 6.5% ABV.', 'Malt<Hops. Dry hopped with Citra, 6.5% ABV.'],
+    ['an encoded less-than sign', 'Malt &lt;Hops. Dry hopped with Citra, 6.5% ABV.', 'Malt <Hops. Dry hopped with Citra, 6.5% ABV.'],
+    ['a comparison of letters', 'x<y', 'x<y'],
+    ['a long description', '<Citra hops and a long description', '<Citra hops and a long description'],
+    ['a single word', '<Hops', '<Hops'],
+    ['a word before a later tag', 'Malt<Hops and <b>Citra</b>', 'Malt<Hops and Citra'],
+  ])('keeps %s', (_case, raw, expected) => {
+    expect(sanitizeDescription(raw)).toBe(expected);
+  });
+
+  it.each([
+    ['an image with a handler', 'Hazy IPA <img src=x onerror=alert(1)', 'Hazy IPA'],
+    ['a script opening', 'Hazy IPA <script', 'Hazy IPA'],
+    ['an inline frame', 'Hazy IPA <iframe src=https://example.com/x', 'Hazy IPA'],
+    ['an upper-case element', 'Hazy IPA <SCRIPT', 'Hazy IPA'],
+    ['an element name before a slash', 'Hazy IPA <svg/onload=alert(1)', 'Hazy IPA'],
+    ['an element name before another tag', 'Hazy IPA <b<i>lager', 'Hazy IPA lager'],
+    ['an element name in prose', 'Wait <a while', 'Wait'],
+    ['an unknown name with an attribute', 'Hazy IPA <zz onclick=alert(1)', 'Hazy IPA'],
+    ['an unknown name with a later attribute', 'Hazy IPA <zz x y=1', 'Hazy IPA'],
+    ['a control character hiding an element name', '<&#1;img src=x onerror=alert(1)', ''],
+  ])('removes an unclosed tag that is %s', (_case, raw, expected) => {
+    expect(sanitizeDescription(raw)).toBe(expected);
+  });
+
+  it('removes a closed tag whatever its name', () => {
+    expect(sanitizeDescription('Brewed in <Texas> with <Citra hops>')).toBe('Brewed in with');
+  });
+});
+
 describe('sanitizeDescription quoted attribute values', () => {
   it.each([
     ['a less-than sign in a double-quoted value', '<a title="IBU < 20">Smooth lager, 5% ABV.</a>', 'Smooth lager, 5% ABV.'],
