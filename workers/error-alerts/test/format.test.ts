@@ -529,3 +529,23 @@ describe('buildBody: JSON inside log arguments', () => {
     expect(buildBody([trace])).toContain('enrichment failed');
   });
 });
+
+describe('untrusted request paths: encoded credentials', () => {
+  const encodedCredential = encodeURIComponent('ab12+/ef'.repeat(4));
+  const trace = makeTrace({ event: makeFetchEvent('GET', `https://api.ufobeer.app/reset/${encodedCredential}`) });
+
+  it('redacts a percent-encoded credential from the subject', () => {
+    expect(buildSubject(trace)).toBe('[UFO Beer] exception — GET /reset/[redacted-token]');
+  });
+
+  it('redacts a percent-encoded credential from the request line', () => {
+    expect(buildBody([trace])).toContain('Request: GET https://api.ufobeer.app/reset/[redacted-token]');
+  });
+
+  it('keeps an ordinary admin route readable in the subject and request line', () => {
+    const route = makeTrace({ event: makeFetchEvent('POST', 'https://api.ufobeer.app/admin/dlq/acknowledge') });
+
+    expect(buildSubject(route)).toBe('[UFO Beer] exception — POST /admin/dlq/acknowledge');
+    expect(buildBody([route])).toContain('Request: POST https://api.ufobeer.app/admin/dlq/acknowledge');
+  });
+});

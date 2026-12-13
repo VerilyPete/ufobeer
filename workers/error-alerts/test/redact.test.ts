@@ -191,3 +191,35 @@ describe('redact: header lines with quoted values', () => {
     expect(result).toContain('"path":"/beers"');
   });
 });
+
+describe('redact: Base64 tokens without digits', () => {
+  it('redacts a long run containing + and /', () => {
+    expect(redact(`key ${'abcd+/ef'.repeat(4)} end`)).toBe('key [redacted-token] end');
+  });
+
+  it('redacts a long run ending in = padding', () => {
+    expect(redact(`key ${'abcdEFGH'.repeat(3)}== end`)).toBe('key [redacted-token] end');
+  });
+
+  it('redacts a long mixed-case run containing /', () => {
+    expect(redact(`key ${'aBcD/eFgH'.repeat(3)} end`)).toBe('key [redacted-token] end');
+  });
+
+  it('redacts a percent-encoded token', () => {
+    expect(redact(`key ${encodeURIComponent('ab12+/ef'.repeat(4))} end`)).toBe('key [redacted-token] end');
+  });
+});
+
+describe('redact: readable text stays readable', () => {
+  it.each([
+    'GET https://api.ufobeer.app/admin/dlq/acknowledge',
+    'POST https://api.ufobeer.app/admin/cleanup/trigger',
+    'failed in src/handlers/getBeerList/index',
+    'set someVeryLongConfigurationKey=value',
+    'retry at 12:34:56',
+    'the enrichment queue consumer could not reach the upstream service',
+    'GET https://api.ufobeer.app/beers/hello%20world%20again%20today',
+  ])('leaves %s unchanged', (text) => {
+    expect(redact(text)).toBe(text);
+  });
+});
