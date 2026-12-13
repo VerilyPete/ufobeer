@@ -75,4 +75,13 @@ describe('reserveEnrichmentSlot — boundary semantics (real D1)', () => {
     expect(result.reserved).toBe(false);
     expect(await readCount()).toBe(0);
   });
+
+  it('grants exactly the remaining slots to concurrent callers', async () => {
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => reserveEnrichmentSlot(env.DB, TODAY, 2))
+    );
+
+    expect(results.filter((result) => result.reserved)).toHaveLength(2);
+    expect(await readCount()).toBe(2);
+  });
 });

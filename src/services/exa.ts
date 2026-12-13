@@ -87,6 +87,7 @@ export async function fetchAbvFromUntappd(
   try {
     const response = await fetch('https://api.exa.ai/search', {
       method: 'POST',
+      redirect: 'manual',
       signal: AbortSignal.timeout(EXA_TIMEOUT_MS),
       headers: { 'x-api-key': env.EXA_API_KEY, 'Content-Type': 'application/json' },
       body: JSON.stringify({

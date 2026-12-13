@@ -14,6 +14,7 @@ import {
   TriggerEnrichmentRequestSchema,
   TriggerCleanupRequestSchema,
   CleanupMessageSchema,
+  EnrichmentMessageSchema,
 } from '../../src/schemas/request';
 import { SYNC_CONSTANTS } from '../../src/types';
 
@@ -511,5 +512,23 @@ describe('CleanupMessageSchema (internal queue message shape)', () => {
       someFutureField: 'value',
     });
     expect(result.success).toBe(true);
+  });
+});
+
+describe('EnrichmentMessageSchema (internal queue message shape)', () => {
+  const message = { beerId: 'beer-1', beerName: 'Test IPA', descriptionHash: null };
+
+  it('reads a null brewer, as the sweep and DLQ rows carry it, as an empty brewer', () => {
+    const result = EnrichmentMessageSchema.safeParse({ ...message, brewer: null });
+    expect(result.success && result.data.brewer).toBe('');
+  });
+
+  it('keeps a real brewer unchanged', () => {
+    const result = EnrichmentMessageSchema.safeParse({ ...message, brewer: 'Brewery' });
+    expect(result.success && result.data.brewer).toBe('Brewery');
+  });
+
+  it.each([['missing', undefined], ['numeric', 7]])('rejects a %s brewer', (_label, brewer) => {
+    expect(EnrichmentMessageSchema.safeParse({ ...message, brewer }).success).toBe(false);
   });
 });

@@ -56,9 +56,9 @@
 				"max_retries": 3,
 				"max_batch_timeout": 60,
 			},
-			// Cleanup consumer - LLM-based description cleanup with Workers AI
-			// max_batch_size: 25 to batch LLM calls efficiently with p-limit concurrency
-			// max_concurrency: 1 - parallelism is within-batch via p-limit
+			// Cleanup consumer - deterministic description cleanup (no model is called)
+			// max_batch_size: 25 messages per invocation
+			// max_concurrency: 1 - one batch at a time
 			{
 				"queue": "description-cleanup",
 				"max_batch_size": 25,
@@ -80,7 +80,6 @@
 	"vars": {
 		"RATE_LIMIT_RPM": "60",
 		"PRE_AUTH_RPM": "30",
-		"PERPLEXITY_MAX_CONCURRENCY": "10",
 		"DAILY_ENRICHMENT_LIMIT": "500",
 		"MONTHLY_ENRICHMENT_LIMIT": "2000",
 		"ENRICHMENT_ENABLED": "true",

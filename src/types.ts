@@ -232,6 +232,7 @@ export type TriggerEnrichmentData = {
   readonly filters: {
     readonly exclude_failures: boolean;
   };
+  readonly dry_run: boolean;
 };
 
 // ============================================================================

@@ -122,7 +122,7 @@ export async function handleDlqBatch(
         errorType: 'db_write_error',
       });
 
-      // With max_retries: MAX_DLQ_CONSUMER_ATTEMPTS, retry() will requeue
+      // With max_retries: DLQ_CONSUMER_MAX_RETRIES, retry() will requeue
       // the message. On the final allowed attempt, log loudly instead of
       // retrying into what the platform will drop anyway (see
       // handleDlqStoreFailure / MAX_DLQ_CONSUMER_ATTEMPTS above).
@@ -158,11 +158,13 @@ export async function handleDlqBatch(
  * @param db - D1 database binding
  * @param message - The queue message to store
  * @param sourceQueue - The queue name the message came from
+ * @param failureReason - Optional reason shown by GET /admin/dlq
  */
 export async function storeDlqMessage(
   db: D1Database,
   message: Message<EnrichmentMessage>,
-  sourceQueue: string
+  sourceQueue: string,
+  failureReason?: string
 ): Promise<void> {
   const body = message.body;
   const now = Date.now();
@@ -172,12 +174,13 @@ export async function storeDlqMessage(
   await db.prepare(`
     INSERT INTO dlq_messages (
       message_id, beer_id, beer_name, brewer,
-      failed_at, failure_count, source_queue, raw_message, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+      failed_at, failure_count, source_queue, raw_message, failure_reason, status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
     ON CONFLICT(message_id) DO UPDATE SET
       failed_at = excluded.failed_at,
       failure_count = excluded.failure_count,
       raw_message = excluded.raw_message,
+      failure_reason = COALESCE(excluded.failure_reason, failure_reason),
       status = 'pending'
   `).bind(
     message.id,
@@ -187,7 +190,8 @@ export async function storeDlqMessage(
     now,
     message.attempts,
     sourceQueue,
-    JSON.stringify(body)
+    JSON.stringify(body),
+    failureReason ?? null
   ).run();
 
   // Park the beer as 'failed' so taplist syncs and the cron sweep stop

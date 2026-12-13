@@ -47,7 +47,7 @@ All queue config is in `wrangler.jsonc`.
   "queue": "beer-enrichment",
   "max_batch_size": 1,        // One message at a time
   "max_batch_timeout": 30,    // 30 second timeout
-  "max_retries": 3,           // 3 attempts before DLQ
+  "max_retries": 3,           // 3 retries (4 attempts) before DLQ
   "max_concurrency": 1,       // Single consumer (rate limit protection)
   "retry_delay": 60,          // 60 seconds between retries
   "dead_letter_queue": "beer-enrichment-dlq"
@@ -117,6 +117,16 @@ type CleanupMessage = {
 The authoritative definitions, with the reasoning, are in `src/types.ts`.
 
 ## Consumer Implementation
+
+Before either primary consumer runs, the Worker's `queue()` handler parses each
+message body with `EnrichmentMessageSchema` or `CleanupMessageSchema`
+(`src/queue/validate.ts`). A body that does not parse is logged as
+`queue.invalid_message` (console.error, so the error-alerts tail worker sees it)
+and acked on its own; the rest of the batch goes to the consumer. An enrichment
+body without `descriptionHash` is passed on with `null`, and a `null` brewer
+(a beer with no brewer) is passed on as `''`; a missing or non-string brewer is
+invalid. The sweep and the admin trigger already send `''`. DLQ replay uses the
+same schema, so a parked message with a `null` brewer replays too.
 
 ### Enrichment Consumer (src/queue/enrichment.ts)
 

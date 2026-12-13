@@ -15,10 +15,11 @@
  */
 
 import type { Env, EnrichmentMessage } from '../types';
-import { fetchAbvFromPerplexity } from '../services/perplexity';
+import { PerplexityError, fetchAbvFromPerplexity } from '../services/perplexity';
 import { ExaError, fetchAbvFromUntappd } from '../services/exa';
 import { trackEnrichment } from '../analytics';
 import { reserveAbvFallbackSlot, reserveEnrichmentSlot } from '../db/quota';
+import { storeDlqMessage } from './dlq';
 import { STILL_CURRENT_SQL, stillCurrentArgs } from '../db/identity';
 import { ABV_CONFIDENCE_FROM_EXA, ABV_CONFIDENCE_FROM_PERPLEXITY, DEFAULT_EXA_DAILY_LIMIT } from '../constants';
 import { getToday, getMonthStart, getMonthEnd } from '../utils/date';
@@ -147,6 +148,29 @@ export async function handleEnrichmentBatch(
 
       message.ack();
     } catch (error) {
+      if (error instanceof PerplexityError && error.kind === 'redirect') {
+        trackEnrichment(env.ANALYTICS, {
+          beerId,
+          source: 'perplexity',
+          success: false,
+          durationMs: Date.now() - enrichmentStartTime,
+        });
+        console.error(JSON.stringify({ event: 'perplexity.redirect', beerId, status: error.status }));
+        try {
+          await storeDlqMessage(env.DB, message, batch.queue, `Perplexity redirect: HTTP ${error.status}`);
+          message.ack();
+        } catch (storeError) {
+          console.error(JSON.stringify({
+            level: 'error',
+            event: 'perplexity.redirect.dlq_store_failed',
+            beerId,
+            error: storeError instanceof Error ? storeError.message : String(storeError),
+          }));
+          message.retry();
+        }
+        continue;
+      }
+
       console.error(`Failed to enrich ${beerId}:`, error);
 
       // Track failed enrichment attempt
