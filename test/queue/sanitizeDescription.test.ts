@@ -130,6 +130,11 @@ describe('sanitizeDescription cost', () => {
     ['nested removed tags', '<<<b>b>b>'],
     ['unclosed comments', '<!-- '],
     ['control characters before tags', '<&#1;a '],
+    ['quoted values that close in the next tag', "<a b='"],
+    ['quoted values holding a greater-than sign', "<a b='x>y'"],
+    ['quoted greater-than signs before an unclosed tail', "<a b='>' c=d e"],
+    ['quoted greater-than signs inside well-formed tags', `<a b='>' c="<d e='>">`],
+    ['nested quoted greater-than signs', `<a b='><c d="><e f='>`],
   ])('grows linearly with input made of %s', (_case, unit) => {
     const { grownMs, budgetMs } = scalingBudgetMs((size) => sanitizeDescription(unit.repeat(size)), 3_000);
     expect(grownMs).toBeLessThan(budgetMs);
