@@ -46,15 +46,19 @@ function parseState(raw: string | null): WindowState | null {
   }
 }
 
-// In-isolate counter. Every reservation is recorded here as well as in KV,
-// and the busier of the two counts decides, so a rejected KV write can never
-// raise the number of emails this isolate sends in a window. When KV cannot
-// be read at all, this counter alone bounds volume — same rationale as
-// cooldown.ts's in-isolate tier.
-const isolateWindow = new Map<string, WindowState>();
+// In-isolate state. localWindow counts this isolate's own reservations in a
+// window only this isolate starts; observedStoredWindow is the busiest KV
+// window this isolate has read or written, plus its own sends in it. A send
+// must fit both, so a rejected KV write, a failed read or a stored window
+// with an older start can never raise the number of emails this isolate
+// sends in a window. When KV cannot be read at all, this state alone bounds
+// volume — same rationale as cooldown.ts's in-isolate tier.
+let localWindow: WindowState | undefined;
+let observedStoredWindow: WindowState | undefined;
 
 export function resetFallbackForTesting(): void {
-  isolateWindow.clear();
+  localWindow = undefined;
+  observedStoredWindow = undefined;
 }
 
 const STORE_UNAVAILABLE = Symbol('store-unavailable');
@@ -80,14 +84,33 @@ async function writeState(store: EmailCapStore, state: WindowState): Promise<boo
   }
 }
 
+function openWindow(state: WindowState | null | undefined, now: number): WindowState | null {
+  if (!state || now - state.windowStart >= COOLDOWN_MS) return null;
+  return state;
+}
+
+function busier(a: WindowState, b: WindowState): WindowState {
+  if (a.count !== b.count) return a.count > b.count ? a : b;
+  return a.windowStart >= b.windowStart ? a : b;
+}
+
 function busiestOpenWindow(
   states: ReadonlyArray<WindowState | null | undefined>,
   now: number,
 ): WindowState | null {
   return states.reduce<WindowState | null>((busiest, state) => {
-    if (!state || now - state.windowStart >= COOLDOWN_MS) return busiest;
-    return busiest === null || state.count > busiest.count ? state : busiest;
+    const open = openWindow(state, now);
+    if (open === null) return busiest;
+    return busiest === null ? open : busier(busiest, open);
   }, null);
+}
+
+function isExhausted(state: WindowState | null): boolean {
+  return state !== null && state.count >= MAX_EMAILS_PER_WINDOW;
+}
+
+function withReservation(state: WindowState | null, now: number): WindowState {
+  return state === null ? { windowStart: now, count: 1 } : { windowStart: state.windowStart, count: state.count + 1 };
 }
 
 /**
@@ -100,17 +123,24 @@ function busiestOpenWindow(
  * bound during exactly the kind of incident this exists to report.
  */
 export async function reserveEmailSlot(store: EmailCapStore, now: number = Date.now()): Promise<EmailCapResult> {
-  const stored = await readStoredState(store);
-  const readFailed = stored === STORE_UNAVAILABLE;
-  const current = busiestOpenWindow([readFailed ? null : stored, isolateWindow.get(CAP_KEY)], now);
+  const read = await readStoredState(store);
+  const readFailed = read === STORE_UNAVAILABLE;
+  const stored = busiestOpenWindow([readFailed ? null : read, observedStoredWindow], now);
+  const local = openWindow(localWindow, now);
+  observedStoredWindow = stored ?? undefined;
 
-  if (current !== null && current.count >= MAX_EMAILS_PER_WINDOW) {
+  if (isExhausted(stored) || isExhausted(local)) {
     return { allowed: false, degraded: readFailed };
   }
 
-  const next: WindowState =
-    current === null ? { windowStart: now, count: 1 } : { windowStart: current.windowStart, count: current.count + 1 };
-  isolateWindow.set(CAP_KEY, next);
-  const written = readFailed ? false : await writeState(store, next);
+  localWindow = withReservation(local, now);
+  if (readFailed) {
+    observedStoredWindow = stored === null ? undefined : withReservation(stored, now);
+    return { allowed: true, degraded: true };
+  }
+
+  const next = withReservation(stored, now);
+  observedStoredWindow = next;
+  const written = await writeState(store, next);
   return { allowed: true, degraded: !written };
 }
