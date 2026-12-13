@@ -159,6 +159,17 @@ function windowToWrite(options: {
   return withReservation(live === null ? null : mostCounted(live, remembered), now);
 }
 
+async function storeRememberedCount(options: {
+  readonly store: EmailCapStore;
+  readonly live: WindowState | null;
+  readonly remembered: ReadonlyArray<WindowState>;
+}): Promise<void> {
+  const { store, live, remembered } = options;
+  if (live === null || isExhausted(live)) return;
+  const reconciled = mostCounted(live, remembered);
+  if (reconciled.count > live.count) await writeState(store, reconciled);
+}
+
 function isExhausted(state: WindowState | null): boolean {
   return state !== null && state.count >= MAX_EMAILS_PER_WINDOW;
 }
@@ -208,6 +219,7 @@ async function reserveWithStore(store: EmailCapStore, read: WindowState | null, 
   observedWindows = known;
 
   if ([...known, local].some(isExhausted)) {
+    await storeRememberedCount({ store, live, remembered });
     return { allowed: false, degraded: false };
   }
 
