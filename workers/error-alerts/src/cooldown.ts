@@ -66,8 +66,10 @@ function parseEntry(raw: string | null): CooldownEntry | null {
 
 export const MAX_TRACKED_KEYS = 1000;
 
+type OverflowState = { readonly sentKey: string; readonly entry: CooldownEntry };
+
 const isolateState = new Map<string, CooldownEntry>();
-let overflowState: CooldownEntry | undefined;
+let overflowState: OverflowState | undefined;
 
 export function resetFallbackForTesting(): void {
   isolateState.clear();
@@ -90,12 +92,25 @@ function canTrack(key: string, now: number): boolean {
   return isolateState.size < MAX_TRACKED_KEYS;
 }
 
-function recordLocal(key: string, tracked: boolean, entry: CooldownEntry): void {
+function localEntry(key: string, tracked: boolean): CooldownEntry | undefined {
+  if (!tracked) return overflowState?.entry;
+  const own = isolateState.get(key);
+  if (own !== undefined || overflowState?.sentKey !== key) return own;
+  return { lastSent: overflowState.entry.lastSent, suppressedCount: 0 };
+}
+
+function recordLocal(options: {
+  readonly key: string;
+  readonly tracked: boolean;
+  readonly sent: boolean;
+  readonly entry: CooldownEntry;
+}): void {
+  const { key, tracked, sent, entry } = options;
   if (tracked) {
     isolateState.set(key, entry);
     return;
   }
-  overflowState = entry;
+  overflowState = { sentKey: sent ? key : (overflowState?.sentKey ?? key), entry };
 }
 
 export function trackedKeyCountForTesting(): number {
@@ -158,16 +173,16 @@ export async function checkCooldown(
   const stored = await readStoredEntry(store, storedKey);
   const readFailed = stored === STORE_UNAVAILABLE;
   const tracked = canTrack(key, now);
-  const local = tracked ? isolateState.get(key) : overflowState;
+  const local = localEntry(key, tracked);
   const lastSent = latestSend([readFailed ? null : stored, local]);
 
   if (lastSent !== null && now - lastSent < COOLDOWN_MS) {
     const suppressedCount = (local?.suppressedCount ?? 0) + 1;
-    recordLocal(key, tracked, { lastSent, suppressedCount });
+    recordLocal({ key, tracked, sent: false, entry: { lastSent, suppressedCount } });
     return { shouldSend: false, suppressedCount, degraded: readFailed };
   }
 
-  recordLocal(key, tracked, { lastSent: now, suppressedCount: 0 });
+  recordLocal({ key, tracked, sent: true, entry: { lastSent: now, suppressedCount: 0 } });
   const written = readFailed ? false : await writeSend(store, storedKey, now);
   return { shouldSend: true, suppressedCount: local?.suppressedCount ?? 0, degraded: !written };
 }
