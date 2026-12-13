@@ -214,3 +214,45 @@ describe('checkCooldown: suppressed bursts and rejected writes', () => {
     expect(next.suppressedCount).toBe(2);
   });
 });
+
+// ---------------------------------------------------------------------------
+// checkCooldown — concurrent checks in one isolate
+// ---------------------------------------------------------------------------
+
+function makeEmptyStoreRejectingWrites(): CooldownStore {
+  return {
+    get: async () => null,
+    put: async () => {
+      throw new Error('KV PUT failed: 429 Too Many Requests');
+    },
+  };
+}
+
+describe('checkCooldown: concurrent checks for one key', () => {
+  it('sends once when concurrent checks all find the store unreadable', async () => {
+    const store = makeThrowingStore();
+    const now = Date.now();
+
+    const results = await Promise.all([1, 2, 3].map(() => checkCooldown(store, 'error:TypeError', now)));
+
+    expect(results.map((result) => result.shouldSend)).toEqual([true, false, false]);
+  });
+
+  it('sends once when concurrent checks find no stored entry and every write is rejected', async () => {
+    const store = makeEmptyStoreRejectingWrites();
+    const now = Date.now();
+
+    const results = await Promise.all([1, 2, 3].map(() => checkCooldown(store, 'error:TypeError', now)));
+
+    expect(results.map((result) => result.shouldSend)).toEqual([true, false, false]);
+  });
+
+  it('sends once when concurrent checks find no stored entry and the store is healthy', async () => {
+    const store = makeFakeStore();
+    const now = Date.now();
+
+    const results = await Promise.all([1, 2, 3].map(() => checkCooldown(store, 'error:TypeError', now)));
+
+    expect(results.map((result) => result.shouldSend)).toEqual([true, false, false]);
+  });
+});
