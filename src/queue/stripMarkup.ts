@@ -4,6 +4,8 @@
  * @module queue/stripMarkup
  */
 
+import { isQuoteStandIn } from './encodedQuotes';
+
 const MARKUP_START = /[a-z!/?]/i;
 const WORD_CHARACTER = /\w/;
 const LETTER = /[a-z]/i;
@@ -27,7 +29,7 @@ function endOfComment(text: string, from: number): number {
 }
 
 function isQuote(character: string): boolean {
-  return character === '"' || character === "'";
+  return character === '"' || character === "'" || isQuoteStandIn(character);
 }
 
 function skipWhile(text: string, from: number, matches: (character: string) => boolean): number {
@@ -120,11 +122,14 @@ function consumeMarkup(text: string, afterOpen: number, kept: string[]): number 
 /**
  * Remove tags and comments, keeping the text between them. A `<` that does not
  * open markup (`<3`, `IBU < 20`) stays, and so does a `</` before no tag name
- * (`</3`) unless a `>` closes it before the next `<`. A `>` or `<` inside a quoted attribute
- * value does not end or restart the tag, and a tag with no closing `>` is
- * removed up to the next `<` that is outside quotes, or to the end. A `<` left
- * behind by a removed tag joins the text after it, so it is looked at again.
- * Block tags (p, div, br) leave a space.
+ * (`</3`) unless a `>` closes it before the next `<`. A `>` or `<` inside a
+ * quoted attribute value does not end or restart the tag. A value closes only
+ * at the quote form that opened it, so an encoded quote stand-in and a literal
+ * quote never pair. A value that holds a `>` is kept only when the rest of the
+ * tag is well formed; otherwise the tag ends at that `>`. A tag with no closing
+ * `>` is removed up to the next `<` that is outside quotes, or to the end. A
+ * `<` left behind by a removed tag joins the text after it, so it is looked at
+ * again. Block tags (p, div, br) leave a space.
  */
 export function stripMarkup(text: string): string {
   const kept: string[] = [];
