@@ -52,33 +52,143 @@ function parseEntry(raw: string | null): CooldownEntry | null {
 }
 
 // ---------------------------------------------------------------------------
-// In-isolate fallback tier
+// In-isolate tier
 //
-// Used only when the durable KV store throws. A module-global Map is
-// per-isolate and per-Cloudflare-location — it does not hold across warm
-// isolates or POPs the way KV does — but it still bounds volume to
-// roughly one alert per warm isolate per window, rather than either
-// suppressing every alert (silencing the channel during exactly the kind
-// of incident that motivates it) or sending unbounded ones.
+// Every decision is also recorded in a module-global Map. It is per-isolate
+// and per-Cloudflare-location, so it does not replace KV, but it means a
+// rejected KV write (KV allows one write per second per key) or an
+// unavailable KV can never turn a suppressed alert back into a send within
+// this isolate. When KV cannot be read at all, the Map alone still bounds
+// volume to roughly one alert per warm isolate per window, rather than
+// either suppressing every alert (silencing the channel during exactly the
+// kind of incident that motivates it) or sending unbounded ones.
 // ---------------------------------------------------------------------------
 
-const fallbackState = new Map<string, CooldownEntry>();
+export const MAX_TRACKED_KEYS = 1000;
 
-function checkFallbackCooldown(key: string, now: number): CooldownResult {
-  const entry = fallbackState.get(key);
+type LocalEntry = CooldownEntry & { readonly unpersistedSend: number | undefined };
 
-  if (entry === undefined || now - entry.lastSent >= COOLDOWN_MS) {
-    fallbackState.set(key, { lastSent: now, suppressedCount: 0 });
-    return { shouldSend: true, suppressedCount: entry?.suppressedCount ?? 0, degraded: true };
-  }
+type OverflowSender = {
+  readonly key: string;
+  readonly lastSent: number;
+  readonly unpersistedSend: number | undefined;
+};
 
-  const suppressedCount = entry.suppressedCount + 1;
-  fallbackState.set(key, { lastSent: entry.lastSent, suppressedCount });
-  return { shouldSend: false, suppressedCount, degraded: true };
-}
+type OverflowState = { readonly sender: OverflowSender | undefined; readonly entry: CooldownEntry };
+
+const isolateState = new Map<string, LocalEntry>();
+let overflowState: OverflowState | undefined;
 
 export function resetFallbackForTesting(): void {
-  fallbackState.clear();
+  isolateState.clear();
+  overflowState = undefined;
+}
+
+function isExpired(entry: CooldownEntry, now: number): boolean {
+  return now - entry.lastSent >= COOLDOWN_MS;
+}
+
+function evictExpired(now: number): void {
+  [...isolateState]
+    .filter(([, entry]) => isExpired(entry, now))
+    .forEach(([key]) => isolateState.delete(key));
+}
+
+function canTrack(key: string, now: number): boolean {
+  if (isolateState.has(key) || isolateState.size < MAX_TRACKED_KEYS) return true;
+  evictExpired(now);
+  return isolateState.size < MAX_TRACKED_KEYS;
+}
+
+function senderFor(key: string): OverflowSender | undefined {
+  const sender = overflowState?.sender;
+  return sender?.key === key ? sender : undefined;
+}
+
+function localEntry(key: string, tracked: boolean): LocalEntry | undefined {
+  const sender = senderFor(key);
+  if (!tracked) {
+    const shared = overflowState?.entry;
+    return shared === undefined ? undefined : { ...shared, unpersistedSend: sender?.unpersistedSend };
+  }
+  const own = isolateState.get(key);
+  if (own !== undefined || sender === undefined) return own;
+  return { lastSent: sender.lastSent, suppressedCount: 0, unpersistedSend: sender.unpersistedSend };
+}
+
+function nextSender(options: {
+  readonly key: string;
+  readonly sent: boolean;
+  readonly entry: LocalEntry;
+}): OverflowSender | undefined {
+  const { key, sent, entry } = options;
+  if (sent) return { key, lastSent: entry.lastSent, unpersistedSend: entry.unpersistedSend };
+  const previous = overflowState?.sender;
+  if (previous?.key !== key) return previous;
+  return { ...previous, unpersistedSend: entry.unpersistedSend };
+}
+
+function recordLocal(options: {
+  readonly key: string;
+  readonly tracked: boolean;
+  readonly sent: boolean;
+  readonly entry: LocalEntry;
+}): void {
+  const { key, tracked, entry } = options;
+  if (tracked) {
+    isolateState.set(key, entry);
+    return;
+  }
+  overflowState = {
+    sender: nextSender(options),
+    entry: { lastSent: entry.lastSent, suppressedCount: entry.suppressedCount },
+  };
+}
+
+export function trackedKeyCountForTesting(): number {
+  return isolateState.size;
+}
+
+const STORE_UNAVAILABLE = Symbol('store-unavailable');
+
+type StoredRead = CooldownEntry | null | typeof STORE_UNAVAILABLE;
+
+async function readStoredEntry(store: CooldownStore, storedKey: string): Promise<StoredRead> {
+  try {
+    return parseEntry(await store.get(storedKey));
+  } catch (err) {
+    console.error('Cooldown store read failed; using in-isolate cooldown', err);
+    return STORE_UNAVAILABLE;
+  }
+}
+
+async function writeSend(store: CooldownStore, storedKey: string, sentAt: number): Promise<boolean> {
+  try {
+    await store.put(storedKey, JSON.stringify({ lastSent: sentAt, suppressedCount: 0 }), {
+      expirationTtl: COOLDOWN_TTL_SECONDS,
+    });
+    return true;
+  } catch (err) {
+    console.error('Cooldown store write failed; cooldown held in-isolate only', err);
+    return false;
+  }
+}
+
+function sendToPersist(options: {
+  readonly unpersistedSend: number | undefined;
+  readonly stored: StoredRead;
+  readonly now: number;
+}): number | undefined {
+  const { unpersistedSend, stored, now } = options;
+  if (unpersistedSend === undefined || stored === STORE_UNAVAILABLE) return undefined;
+  if (now - unpersistedSend >= COOLDOWN_MS) return undefined;
+  if (stored !== null && stored.lastSent >= unpersistedSend) return undefined;
+  return unpersistedSend;
+}
+
+function latestSend(entries: ReadonlyArray<CooldownEntry | null | undefined>): number | null {
+  const sends = entries.flatMap((entry) => (entry ? [entry.lastSent] : []));
+  return sends.length === 0 ? null : Math.max(...sends);
 }
 
 /**
@@ -87,11 +197,18 @@ export function resetFallbackForTesting(): void {
  * Tail Workers run per-isolate and per-location, so an in-memory Map only
  * ever holds the cooldown within one warm isolate.
  *
- * Degrades rather than fails safe-by-silence: if the KV read or write
- * throws, this falls back to the in-isolate cooldown above instead of
- * suppressing outright. A KV outage plausibly correlates with the kind of
- * broader incident these alerts exist to report, so going silent is worse
- * than the flooding risk this module defends against.
+ * KV is written when an alert is sent. While one is suppressed, KV is
+ * written at most once: when a send this isolate made could not be stored
+ * (KV unreadable or the write rejected) and KV is readable again without
+ * it, the original send time is stored so other isolates see the cooldown.
+ * The number of suppressed alerts reported in the next email is counted
+ * in-isolate.
+ *
+ * Degrades rather than fails safe-by-silence: if the KV read throws, this
+ * uses the in-isolate cooldown above instead of suppressing outright. A KV
+ * outage plausibly correlates with the kind of broader incident these
+ * alerts exist to report, so going silent is worse than the flooding risk
+ * this module defends against.
  */
 export async function checkCooldown(
   store: CooldownStore,
@@ -99,23 +216,27 @@ export async function checkCooldown(
   now: number = Date.now(),
 ): Promise<CooldownResult> {
   const storedKey = storageKey(key);
-  try {
-    const entry = parseEntry(await store.get(storedKey));
+  const stored = await readStoredEntry(store, storedKey);
+  const readFailed = stored === STORE_UNAVAILABLE;
+  const tracked = canTrack(key, now);
+  const local = localEntry(key, tracked);
+  const lastSent = latestSend([readFailed ? null : stored, local]);
 
-    if (entry === null || now - entry.lastSent >= COOLDOWN_MS) {
-      await store.put(storedKey, JSON.stringify({ lastSent: now, suppressedCount: 0 }), {
-        expirationTtl: COOLDOWN_TTL_SECONDS,
-      });
-      return { shouldSend: true, suppressedCount: entry?.suppressedCount ?? 0, degraded: false };
-    }
-
-    const suppressedCount = entry.suppressedCount + 1;
-    await store.put(storedKey, JSON.stringify({ lastSent: entry.lastSent, suppressedCount }), {
-      expirationTtl: COOLDOWN_TTL_SECONDS,
-    });
-    return { shouldSend: false, suppressedCount, degraded: false };
-  } catch (err) {
-    console.error('Cooldown store read/write failed; falling back to in-isolate cooldown', err);
-    return checkFallbackCooldown(key, now);
+  if (lastSent !== null && now - lastSent < COOLDOWN_MS) {
+    const suppressedCount = (local?.suppressedCount ?? 0) + 1;
+    const toPersist = sendToPersist({ unpersistedSend: local?.unpersistedSend, stored, now });
+    const unpersistedSend = readFailed ? local?.unpersistedSend : undefined;
+    recordLocal({ key, tracked, sent: false, entry: { lastSent, suppressedCount, unpersistedSend } });
+    if (toPersist !== undefined) await writeSend(store, storedKey, toPersist);
+    return { shouldSend: false, suppressedCount, degraded: readFailed };
   }
+
+  recordLocal({
+    key,
+    tracked,
+    sent: true,
+    entry: { lastSent: now, suppressedCount: 0, unpersistedSend: now },
+  });
+  const written = readFailed ? false : await writeSend(store, storedKey, now);
+  return { shouldSend: true, suppressedCount: local?.suppressedCount ?? 0, degraded: !written };
 }

@@ -33,9 +33,9 @@ import {
   authorizeUsageReport,
   createRequestContext,
 } from './auth';
-import type { Env, EnrichmentMessage, CleanupMessage } from './types';
+import type { Env, EnrichmentMessage, CleanupMessage, RequestContext } from './types';
 import { ENABLED_STORE_IDS } from './config';
-import { withResponseHeaders } from './context';
+import { withHandlerResponseHeaders, withResponseHeaders } from './context';
 import {
   checkRateLimit,
   getEndpointRateLimitKey,
@@ -62,6 +62,7 @@ import {
 import { handleLiveness } from './handlers/health';
 import { SYNC_CONSTANTS } from './types';
 import { handleEnrichmentBatch, handleCleanupBatch, handleDlqBatch, handleCleanupDlqBatch } from './queue';
+import { toCleanupMessage, toEnrichmentMessage, validatedBatch } from './queue/validate';
 import { USAGE_RATE_LIMIT_RPM, USAGE_REPORT_RATE_LIMIT_RPM, USAGE_REPORT_ROW_BUDGET } from './constants';
 
 // ============================================================================
@@ -90,6 +91,29 @@ function extractErrorMessage(body: Record<string, unknown>): string | undefined 
     if (typeof message === 'string') return message;
   }
   return undefined;
+}
+
+const ROUTE_METHODS: ReadonlyMap<string, string> = new Map([
+  ['/beers', 'GET'],
+  ['/beers/batch', 'POST'],
+  ['/beers/sync', 'POST'],
+  ['/usage', 'POST'],
+  ['/reports/usage', 'GET'],
+]);
+
+const ADMIN_ROUTE_METHODS: ReadonlyMap<string, string> = new Map([
+  ['/admin/dlq', 'GET'],
+  ['/admin/dlq/stats', 'GET'],
+  ['/admin/dlq/replay', 'POST'],
+  ['/admin/dlq/acknowledge', 'POST'],
+  ['/admin/enrich/trigger', 'POST'],
+  ['/admin/cleanup/trigger', 'POST'],
+]);
+
+function disallowedMethodAllow(routes: ReadonlyMap<string, string>, pathname: string, method: string): string | null {
+  const allowed = routes.get(pathname);
+  if (allowed === undefined || allowed === method) return null;
+  return allowed;
 }
 
 // ============================================================================
@@ -130,13 +154,13 @@ export default {
     let storeIdForAnalytics: string | undefined;
 
     // Helper to create response and log audit
-    const respond = async (
+    const respondAs = (context: RequestContext) => async (
       body: string | object | null,
       status: number,
       headers: Record<string, string>,
       error?: string
     ): Promise<Response> => {
-      ctx.waitUntil(writeAuditLog(env.DB, requestContext, request.method, url.pathname, status, error));
+      ctx.waitUntil(writeAuditLog(env.DB, context, request.method, url.pathname, status, error));
 
       trackRequest(env.ANALYTICS, {
         endpoint: url.pathname,
@@ -144,8 +168,8 @@ export default {
         storeId: storeIdForAnalytics,
         statusCode: status,
         errorType: error,
-        clientId: requestContext.clientIdentifier,
-        responseTimeMs: Date.now() - requestContext.startTime,
+        clientId: context.clientIdentifier,
+        responseTimeMs: Date.now() - context.startTime,
         beersReturned: beersReturnedCount,
         upstreamLatencyMs: upstreamLatency,
       });
@@ -155,6 +179,7 @@ export default {
       if (typeof body === 'object') return Response.json(body, { status, headers: responseHeaders });
       return new Response(body, { status, headers: responseHeaders });
     };
+    const respond = respondAs(requestContext);
 
     // Refuse OPTIONS on every path
     //
@@ -234,52 +259,84 @@ export default {
       return handleHealthCheck(env);
     }
 
+    // Authenticate
+    const authResult = await validateApiKey(request, env, requestContext);
+    if (!authResult.valid) {
+      return respond({ error: 'Unauthorized' }, 401, {}, 'Invalid API key');
+    }
+
+    // Create new context with the authenticated API key hash (RequestContext is readonly).
+    // Override clientIdentifier with apiKeyHash for stable per-key rate limiting —
+    // apiKeyHash is not spoofable (unlike IP-based identifiers in dev/test environments).
+    const authedContext = {
+      ...requestContext,
+      apiKeyHash: authResult.apiKeyHash,
+      clientIdentifier: authResult.apiKeyHash ?? requestContext.clientIdentifier,
+    };
+    const respondAuthed = respondAs(authedContext);
+    const methodNotAllowed = (allow: string): Promise<Response> => respondAuthed(
+      { error: 'Method Not Allowed', requestId: authedContext.requestId },
+      405,
+      { Allow: allow },
+      'Method not allowed'
+    );
+
+    const routeAllow = disallowedMethodAllow(ROUTE_METHODS, url.pathname, request.method);
+    if (routeAllow !== null) {
+      return methodNotAllowed(routeAllow);
+    }
+
     // Restrict fresh=true (GET /beers cache bypass) to admin-authenticated
-    // callers. A normal — or absent — mobile credential must not be able to
-    // force a Flying Saucer refetch plus D1 write on every request; verified
-    // zero client impact (the mobile app never sends `fresh`). Checked before
-    // the general API-key gate below so a caller with no key at all and a
-    // caller with a plain app key both get the same 403 here, rather than
-    // the no-key case surfacing as a 401 that leaks nothing about `fresh`.
-    // The cron/scheduled path is unaffected — it calls refreshTaplistForStore()
-    // directly and never goes through this HTTP route.
-    if (url.pathname === '/beers' && url.searchParams.get('fresh') === 'true') {
-      const freshAuth = await authorizeAdmin(request, env, requestContext);
+    // callers. A normal mobile credential must not be able to force a Flying
+    // Saucer refetch plus D1 write on every request; verified zero client
+    // impact (the mobile app never sends `fresh`). The cron/scheduled path is
+    // unaffected — it calls refreshTaplistForStore() directly and never goes
+    // through this HTTP route.
+    const freshRequested = url.pathname === '/beers' && url.searchParams.get('fresh') === 'true';
+    const freshAdminSecretHash = freshRequested ? await hashApiKey(request.headers.get('X-Admin-Secret') || '') : '';
+    if (freshRequested) {
+      const freshAuth = await authorizeAdmin(request, env, authedContext);
       if (!freshAuth.authorized) {
-        return respond(
-          { error: 'fresh=true requires admin credentials', requestId: requestContext.requestId },
+        ctx.waitUntil(writeAdminAuditLog(
+          env.DB, authedContext, 'beers_fresh_denied', {}, freshAdminSecretHash,
+          { statusCode: 403, outcome: 'denied', failureReason: freshAuth.error }
+        ));
+        return respondAuthed(
+          { error: 'fresh=true requires admin credentials', requestId: authedContext.requestId },
           403,
           {},
           'fresh bypass denied'
         );
       }
     }
+    const auditFresh = (statusCode: number, outcome: 'success' | 'failed', details: Record<string, unknown> = {}): void => {
+      if (!freshRequested) return;
+      ctx.waitUntil(writeAdminAuditLog(
+        env.DB, authedContext, 'beers_fresh', details, freshAdminSecretHash,
+        { statusCode, outcome }
+      ));
+    };
 
-    // Authenticate
-    const authResult = await validateApiKey(request, env, requestContext);
-    if (!authResult.valid) {
-      return respond({ error: 'Unauthorized' }, 401, {}, 'Invalid API key');
-    }
     // Route: GET /reports/usage (Grafana). The report token is checked
     // before its limiter, so the app's shipped API key alone can't spend the
     // dashboard's bucket, and the route returns before the shared per-key
     // limiter, so reports never use /beers capacity.
     if (url.pathname === '/reports/usage' && request.method === 'GET') {
       if (!(await authorizeUsageReport(request, env))) {
-        return respond({ error: 'Unauthorized', requestId: requestContext.requestId }, 401, {}, 'Invalid report token');
+        return respondAuthed({ error: 'Unauthorized', requestId: requestContext.requestId }, 401, {}, 'Invalid report token');
       }
       const reportLimit = await checkRateLimit(env.DB, USAGE_REPORT_RATE_LIMIT_KEY, USAGE_REPORT_RATE_LIMIT_RPM);
       if (!reportLimit.allowed) {
-        trackRateLimit(env.ANALYTICS, USAGE_REPORT_RATE_LIMIT_KEY, url.pathname);
         if (reportLimit.degraded) {
-          return respond(
+          return respondAuthed(
             { error: 'Service temporarily unavailable', requestId: requestContext.requestId },
             503,
             { 'Retry-After': '10' },
             'Rate limiter unavailable (reports)'
           );
         }
-        return respond(
+        trackRateLimit(env.ANALYTICS, USAGE_REPORT_RATE_LIMIT_KEY, url.pathname);
+        return respondAuthed(
           { error: 'Rate limit exceeded', requestId: requestContext.requestId },
           429,
           {
@@ -298,7 +355,7 @@ export default {
       };
       const query = parseUsageReportQuery(url.searchParams, Date.now());
       if (!query.ok) {
-        return respond(
+        return respondAuthed(
           { error: 'Invalid report query', detail: query.error, requestId: requestContext.requestId },
           400,
           reportHeaders,
@@ -314,7 +371,7 @@ export default {
           rowBudget: USAGE_REPORT_ROW_BUDGET,
           requestId: requestContext.requestId,
         });
-        return respond(
+        return respondAuthed(
           {
             error: 'Usage report over budget',
             code: 'usage_report_over_budget',
@@ -326,17 +383,8 @@ export default {
           'Usage report over budget'
         );
       }
-      return respond(report.rows, 200, reportHeaders);
+      return respondAuthed(report.rows, 200, reportHeaders);
     }
-
-    // Create new context with the authenticated API key hash (RequestContext is readonly).
-    // Override clientIdentifier with apiKeyHash for stable per-key rate limiting —
-    // apiKeyHash is not spoofable (unlike IP-based identifiers in dev/test environments).
-    const authedContext = {
-      ...requestContext,
-      apiKeyHash: authResult.apiKeyHash,
-      clientIdentifier: authResult.apiKeyHash ?? requestContext.clientIdentifier,
-    };
 
     // Route: POST /usage. Routed before the shared per-key limiter: every
     // install shares one API key, so that bucket is fleet-wide and telemetry
@@ -350,16 +398,16 @@ export default {
         USAGE_RATE_LIMIT_RPM
       );
       if (!usageLimit.allowed) {
-        trackRateLimit(env.ANALYTICS, requestContext.clientIdentifier, url.pathname);
         if (usageLimit.degraded) {
-          return respond(
+          return respondAuthed(
             { error: 'Service temporarily unavailable', requestId: authedContext.requestId },
             503,
             { 'Retry-After': '10' },
             'Rate limiter unavailable (usage)'
           );
         }
-        return respond(
+        trackRateLimit(env.ANALYTICS, requestContext.clientIdentifier, url.pathname);
+        return respondAuthed(
           { error: 'Rate limit exceeded', requestId: authedContext.requestId },
           429,
           {
@@ -394,17 +442,19 @@ export default {
     const rateLimitResult = await checkRateLimit(env.DB, authedContext.clientIdentifier, rateLimit);
 
     if (!rateLimitResult.allowed) {
-      trackRateLimit(env.ANALYTICS, authedContext.clientIdentifier, url.pathname);
       if (rateLimitResult.degraded) {
         // Limiter could not run (D1 error) — fail closed as transient, not 429.
-        return respond(
+        auditFresh(503, 'failed');
+        return respondAuthed(
           { error: 'Service temporarily unavailable', requestId: authedContext.requestId },
           503,
           { 'Retry-After': '10' },
           'Rate limiter unavailable'
         );
       }
-      return respond(
+      trackRateLimit(env.ANALYTICS, authedContext.clientIdentifier, url.pathname);
+      auditFresh(429, 'failed');
+      return respondAuthed(
         { error: 'Rate limit exceeded', requestId: authedContext.requestId },
         429,
         {
@@ -430,7 +480,8 @@ export default {
       const storeId = url.searchParams.get('sid');
 
       if (!storeId) {
-        return respond(
+        auditFresh(400, 'failed');
+        return respondAuthed(
           { error: 'Missing required parameter: sid', requestId: authedContext.requestId },
           400,
           rateLimitHeaders
@@ -438,7 +489,8 @@ export default {
       }
 
       if (!ENABLED_STORE_IDS.has(storeId)) {
-        return respond(
+        auditFresh(400, 'failed', { store_id: storeId });
+        return respondAuthed(
           { error: 'Invalid store ID', requestId: authedContext.requestId },
           400,
           rateLimitHeaders
@@ -446,8 +498,10 @@ export default {
       }
 
       storeIdForAnalytics = storeId;
-      const freshRequested = url.searchParams.get('fresh') === 'true';
-      const result = await handleBeerList(request, env, ctx, rateLimitHeaders, authedContext, storeId, freshRequested);
+      const result = await handleBeerList(request, env, ctx, rateLimitHeaders, authedContext, storeId, freshRequested).catch((error: unknown) => {
+        auditFresh(500, 'failed', { store_id: storeId });
+        throw error;
+      });
       beersReturnedCount = result.beersReturned;
       upstreamLatency = result.upstreamLatencyMs;
 
@@ -463,8 +517,10 @@ export default {
         cacheOutcome: result.cacheOutcome,
       });
       ctx.waitUntil(writeAuditLog(env.DB, authedContext, request.method, url.pathname, result.response.status));
+      const refreshed = result.cacheOutcome === 'bypass' && (result.response.status === 200 || result.response.status === 304);
+      auditFresh(result.response.status, refreshed ? 'success' : 'failed', { store_id: storeId });
 
-      return result.response;
+      return withHandlerResponseHeaders(result.response);
     }
 
     // Route: POST /beers/batch
@@ -478,7 +534,7 @@ export default {
         responseTimeMs: Date.now() - authedContext.startTime,
       });
       ctx.waitUntil(writeAuditLog(env.DB, authedContext, request.method, url.pathname, result.status));
-      return result;
+      return withHandlerResponseHeaders(result);
     }
 
     // Route: POST /beers/sync (with stricter per-endpoint rate limiting)
@@ -488,16 +544,16 @@ export default {
       const syncRateLimitResult = await checkRateLimit(env.DB, syncRateLimitKey, SYNC_CONSTANTS.RATE_LIMIT_RPM);
 
       if (!syncRateLimitResult.allowed) {
-        trackRateLimit(env.ANALYTICS, authedContext.clientIdentifier, url.pathname);
         if (syncRateLimitResult.degraded) {
-          return respond(
+          return respondAuthed(
             { error: 'Service temporarily unavailable', requestId: authedContext.requestId },
             503,
             { 'Retry-After': '10' },
             'Rate limiter unavailable (sync)'
           );
         }
-        return respond(
+        trackRateLimit(env.ANALYTICS, authedContext.clientIdentifier, url.pathname);
+        return respondAuthed(
           {
             error: 'Rate limit exceeded for sync endpoint',
             requestId: authedContext.requestId,
@@ -529,7 +585,7 @@ export default {
         responseTimeMs: Date.now() - authedContext.startTime,
       });
       ctx.waitUntil(writeAuditLog(env.DB, authedContext, request.method, url.pathname, result.status));
-      return result;
+      return withHandlerResponseHeaders(result);
     }
 
     // ========================================================================
@@ -549,12 +605,17 @@ export default {
           adminSecretHash,
           { statusCode: 403, outcome: 'denied', failureReason: adminAuth.error }
         ));
-        return respond(
+        return respondAuthed(
           { error: adminAuth.error || 'Unauthorized', requestId: authedContext.requestId },
           403,
           rateLimitHeaders,
           'Admin auth failed'
         );
+      }
+
+      const adminRouteAllow = disallowedMethodAllow(ADMIN_ROUTE_METHODS, url.pathname, request.method);
+      if (adminRouteAllow !== null) {
+        return methodNotAllowed(adminRouteAllow);
       }
 
       // Route: GET /admin/dlq
@@ -580,7 +641,7 @@ export default {
             failureReason: result.status === 200 ? undefined : extractErrorMessage(body),
           }
         ));
-        return result;
+        return withHandlerResponseHeaders(result);
       }
 
       // Route: GET /admin/dlq/stats
@@ -597,7 +658,7 @@ export default {
             failureReason: result.status === 200 ? undefined : extractErrorMessage(body),
           }
         ));
-        return result;
+        return withHandlerResponseHeaders(result);
       }
 
       // Route: POST /admin/dlq/replay
@@ -627,7 +688,7 @@ export default {
             failureReason: result.status === 200 ? undefined : extractErrorMessage(body),
           }
         ));
-        return result;
+        return withHandlerResponseHeaders(result);
       }
 
       // Route: POST /admin/dlq/acknowledge
@@ -661,7 +722,7 @@ export default {
             failureReason: result.status === 200 ? undefined : extractErrorMessage(body),
           }
         ));
-        return result;
+        return withHandlerResponseHeaders(result);
       }
 
       // Route: POST /admin/enrich/trigger
@@ -672,11 +733,13 @@ export default {
         let skipReason: 'kill_switch' | 'daily_limit' | 'monthly_limit' | 'no_eligible_beers' | undefined;
         let dailyRemaining = 0;
         let monthlyRemaining = 0;
+        let dryRun = false;
         let body: Record<string, unknown> = {};
         try {
           body = await parseResponseAnalytics(result);
           const data = body['data'] as Record<string, unknown> | undefined;
           beersQueued = (data?.['beers_queued'] as number | undefined) || 0;
+          dryRun = data?.['dry_run'] === true;
           skipReason = data?.['skip_reason'] as typeof skipReason;
           const quota = data?.['quota'] as Record<string, unknown> | undefined;
           const daily = quota?.['daily'] as Record<string, unknown> | undefined;
@@ -687,17 +750,17 @@ export default {
         trackAdminTrigger(env.ANALYTICS, { beersQueued, dailyRemaining, monthlyRemaining, durationMs: Date.now() - operationStart, success: result.status === 200, skipReason });
         ctx.waitUntil(writeAdminAuditLog(
           env.DB, authedContext, 'enrich_trigger',
-          { beers_queued: beersQueued, skip_reason: skipReason, duration_ms: Date.now() - operationStart },
+          { beers_queued: beersQueued, skip_reason: skipReason, dry_run: dryRun, duration_ms: Date.now() - operationStart },
           adminSecretHash,
           {
             statusCode: result.status,
-            outcome: result.status === 200 ? 'success' : 'failed',
+            outcome: dryRun ? 'attempted' : (result.status === 200 ? 'success' : 'failed'),
             succeededCount: beersQueued,
             failureReason: result.status === 200 ? undefined : extractErrorMessage(body),
           }
         ));
         console.log(`[admin] enrich_trigger completed: beersQueued=${beersQueued}, skipReason=${skipReason || 'none'}, durationMs=${Date.now() - operationStart}, requestId=${authedContext.requestId}`);
-        return result;
+        return withHandlerResponseHeaders(result);
       }
 
       // Route: POST /admin/cleanup/trigger
@@ -752,18 +815,18 @@ export default {
 
         console.log(`[admin] cleanup_trigger completed: beersQueued=${beersQueued}, mode=${mode}, durationMs=${Date.now() - operationStart}, requestId=${authedContext.requestId}`);
 
-        return result;
+        return withHandlerResponseHeaders(result);
       }
 
       // Admin route not found
-      return respond(
+      return respondAuthed(
         { error: 'Admin endpoint not found', requestId: authedContext.requestId },
         404,
         rateLimitHeaders
       );
     }
 
-    return respond(
+    return respondAuthed(
       { error: 'Not Found', requestId: authedContext.requestId },
       404,
       rateLimitHeaders
@@ -787,13 +850,12 @@ export default {
     await handleScheduledEnrichment(env, ctx);
   },
 
-  // Queue consumer: Route to appropriate handler based on queue name
-  //
-  // Cast safety: wrangler.jsonc binds each queue name to a specific message type.
-  // The Cloudflare Workers runtime guarantees that batch.queue matches the producer's
-  // type, so these casts from the union type to the specific message type are safe.
+  // Queue consumer: Route to appropriate handler based on queue name.
+  // Primary queue bodies are validated per message (validatedBatch): a
+  // malformed one is logged and acked alone instead of failing its batch.
+  // The DLQ consumers store whatever body arrived, so they keep the cast.
   async queue(
-    batch: MessageBatch<EnrichmentMessage | CleanupMessage>,
+    batch: MessageBatch<unknown>,
     env: Env,
     _ctx: ExecutionContext
   ): Promise<void> {
@@ -804,11 +866,9 @@ export default {
       // Safe: wrangler.jsonc binds this queue to EnrichmentMessage producers
       await handleDlqBatch(batch as MessageBatch<EnrichmentMessage>, env, requestId);
     } else if (batch.queue === 'beer-enrichment') {
-      // Safe: wrangler.jsonc binds this queue to EnrichmentMessage producers
-      await handleEnrichmentBatch(batch as MessageBatch<EnrichmentMessage>, env);
+      await handleEnrichmentBatch(validatedBatch(batch, toEnrichmentMessage, requestId), env);
     } else if (batch.queue === 'description-cleanup') {
-      // Safe: wrangler.jsonc binds this queue to CleanupMessage producers
-      await handleCleanupBatch(batch as MessageBatch<CleanupMessage>, env);
+      await handleCleanupBatch(validatedBatch(batch, toCleanupMessage, requestId), env);
     } else if (batch.queue === 'description-cleanup-dlq') {
       // Safe: wrangler.jsonc binds this queue to CleanupMessage producers
       await handleCleanupDlqBatch(batch as MessageBatch<CleanupMessage>, env, requestId);

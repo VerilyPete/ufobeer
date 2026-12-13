@@ -54,11 +54,11 @@ function createMockEnv(options: {
       };
     }
 
-    // Cooldown update (INSERT INTO system_state)
+    // Cooldown claim (conditional INSERT INTO system_state ... RETURNING)
     if (sql.includes('system_state') && sql.includes('INSERT')) {
       return {
         bind: vi.fn().mockReturnValue({
-          run: vi.fn().mockResolvedValue({ success: true }),
+          first: vi.fn().mockResolvedValue({ value: String(Date.now()) }),
         }),
       };
     }

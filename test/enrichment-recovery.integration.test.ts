@@ -93,4 +93,10 @@ describe('recover temporary ABV lookup misses',()=>{
     expect(await selectAndQueuePendingEnrichment(worker,{limit:10})).toMatchObject({blocklistedMarked:0});
     expect(await env.DB.prepare('SELECT enrichment_status FROM enriched_beers WHERE id=?').bind('snakebite').first('enrichment_status')).toBe('pending');
   });
+  it('queues a beer with no brewer with an empty brewer, never null',async()=>{
+    await seed('no-brewer','pending',0,0,null,'Mystery Pils',null);
+    const {worker,sendBatch}=context();
+    expect((await selectAndQueuePendingEnrichment(worker,{limit:1})).beersQueued).toBe(1);
+    expect(sendBatch).toHaveBeenCalledWith([{body:{beerId:'no-brewer',beerName:'Mystery Pils',brewer:'',descriptionHash:'source-hash'}}]);
+  });
 });

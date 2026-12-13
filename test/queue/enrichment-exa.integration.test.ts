@@ -206,10 +206,26 @@ describe('when the fallback never runs', () => {
     await seedRow();
     const calls = stubUpstreams({ perplexity: perplexitySays('unknown') });
     const realDb = env.DB;
+    const sqlOf = new WeakMap<D1PreparedStatement, string>();
     const db = {
-      prepare: (sql: string) => realDb.prepare(sql),
+      prepare: (sql: string) => {
+        const statement = realDb.prepare(sql);
+        const bind = statement.bind.bind(statement);
+        const tagged = Object.assign(statement, {
+          bind: (...values: unknown[]) => {
+            const bound = bind(...values);
+            sqlOf.set(bound, sql);
+            return bound;
+          },
+        });
+        sqlOf.set(tagged, sql);
+        return tagged;
+      },
       batch: async (statements: D1PreparedStatement[]) => {
-        throw new Error(`D1 unavailable for ${statements.length} statements`);
+        if (statements.some((statement) => sqlOf.get(statement)?.includes('abv_fallback_limits'))) {
+          throw new Error(`D1 unavailable for ${statements.length} statements`);
+        }
+        return realDb.batch(statements);
       },
     } as unknown as D1Database;
     const msg = await run(workerEnv({ DB: db }));

@@ -3,6 +3,7 @@ import { ExaError, fetchAbvFromUntappd } from '../../src/services/exa';
 import type { Env } from '../../src/types';
 import anniversary from '../fixtures/exa/18th-anniversary.json';
 import pecanPorter from '../fixtures/exa/512-wba-pecan-porter.json';
+import { redirectingUpstream } from '../support/redirectingUpstream';
 
 const env = { EXA_API_KEY: 'test-exa-key' } as Env;
 
@@ -82,6 +83,18 @@ describe('fetchAbvFromUntappd failures', () => {
   it.each([429, 500, 503])('throws an http error for status %i', async (status) => {
     stubExa(() => Response.json({ error: 'nope' }, { status }));
     await expect(fetchAbvFromUntappd(env, 'IPA', 'Acme')).rejects.toMatchObject({ kind: 'http', status });
+  });
+
+  it.each([301, 302, 307, 308] as const)('treats a %i redirect as an http error and never follows it, so the key stays on api.exa.ai', async (status) => {
+    const upstream = redirectingUpstream({
+      status,
+      location: 'https://attacker.example/search',
+      redirectedBody: () => Response.json(anniversary),
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(upstream.fetch);
+
+    await expect(fetchAbvFromUntappd(env, '(512) 18th Anniversary', '(512) Brewing Co.')).rejects.toMatchObject({ kind: 'http', status });
+    expect(upstream.followedTo).toEqual([]);
   });
 
   it('throws an invalid_response error for a body that is not JSON', async () => {

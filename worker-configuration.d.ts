@@ -8,7 +8,6 @@ interface __BaseEnv_Env {
 	CLEANUP_QUEUE: Queue;
 	RATE_LIMIT_RPM: "60";
 	PRE_AUTH_RPM: "30";
-	PERPLEXITY_MAX_CONCURRENCY: "10";
 	DAILY_ENRICHMENT_LIMIT: "500";
 	MONTHLY_ENRICHMENT_LIMIT: "2000";
 	ENRICHMENT_ENABLED: "true";
@@ -27,7 +26,7 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "RATE_LIMIT_RPM" | "PRE_AUTH_RPM" | "PERPLEXITY_MAX_CONCURRENCY" | "DAILY_ENRICHMENT_LIMIT" | "MONTHLY_ENRICHMENT_LIMIT" | "ENRICHMENT_ENABLED" | "API_KEY" | "ADMIN_SECRET" | "FLYING_SAUCER_API_BASE">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "RATE_LIMIT_RPM" | "PRE_AUTH_RPM" | "DAILY_ENRICHMENT_LIMIT" | "MONTHLY_ENRICHMENT_LIMIT" | "ENRICHMENT_ENABLED" | "API_KEY" | "ADMIN_SECRET" | "FLYING_SAUCER_API_BASE">> {}
 }
 declare module "*.txt" {
 	const value: string;

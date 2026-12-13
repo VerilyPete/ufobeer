@@ -69,6 +69,51 @@ describe('description cleanup consumer (real D1)', () => {
     ).bind('beer-1').first()).toEqual({ abv: 4.9, confidence: 0.9, enrichment_source: 'description', enrichment_status: 'enriched' });
   });
 
+  it('stores the description text of a tag whose quoted attribute holds a less-than sign', async () => {
+    const { row } = await clean('<a title="IBU < 20">Smooth lager, 5% ABV.</a>');
+    expect(row).toEqual({ brew_description_cleaned: 'Smooth lager, 5% ABV.', cleanup_source: 'deterministic', abv: 5 });
+  });
+
+  it('stores the text after a tag whose unmatched attribute quote meets an apostrophe', async () => {
+    const { row } = await clean("<a title='oops>It's a lager, 5% ABV.</a>");
+    expect(row).toEqual({ brew_description_cleaned: "It's a lager, 5% ABV.", cleanup_source: 'deterministic', abv: 5 });
+  });
+
+  it('stores a broken-heart emoticon and the ABV after it', async () => {
+    const { row } = await clean('A </3 smooth lager, 5% ABV.');
+    expect(row).toEqual({ brew_description_cleaned: 'A </3 smooth lager, 5% ABV.', cleanup_source: 'deterministic', abv: 5 });
+  });
+
+  it('stores no attribute text when an encoded quote sits inside a quoted attribute', async () => {
+    const { row } = await clean('<a title="&quot;Light&quot; < 5% ABV">Smooth lager, 5% ABV.</a>');
+    expect(row).toEqual({ brew_description_cleaned: 'Smooth lager, 5% ABV.', cleanup_source: 'deterministic', abv: 5 });
+  });
+
+  it.each([
+    ['raw', 'Malt<Hops. Dry hopped with Citra, 6.5% ABV.', 'Malt<Hops. Dry hopped with Citra, 6.5% ABV.'],
+    ['encoded', 'Malt &lt;Hops. Dry hopped with Citra, 6.5% ABV.', 'Malt <Hops. Dry hopped with Citra, 6.5% ABV.'],
+  ])('stores the whole description and its ABV when a less-than sign, %s, comes before a word that names no element', async (_case, description, cleaned) => {
+    const { row } = await clean(description);
+    expect(row).toEqual({ brew_description_cleaned: cleaned, cleanup_source: 'deterministic', abv: 6.5 });
+  });
+
+  it.each([
+    ['Malt<Hops. Dry hopped with Citra, 6.5% ABV. IBU=45.', 'Malt<Hops. Dry hopped with Citra, 6.5% ABV. IBU=45.'],
+    ['Malt<Hops. 6.5% ABV, IBU=40.', 'Malt<Hops. 6.5% ABV, IBU=40.'],
+    ['Malt<Hops. Dry hopped with Citra. ABV=6.5%', 'Malt<Hops. Dry hopped with Citra. ABV=6.5%.'],
+  ])('stores the whole description %j and its ABV when an assignment follows in a later sentence', async (description, cleaned) => {
+    const { row } = await clean(description);
+    expect(row).toEqual({ brew_description_cleaned: cleaned, cleanup_source: 'deterministic', abv: 6.5 });
+  });
+
+  it.each([
+    ['A hazy IPA, 6.5% ABV. <img src=x onerror=alert(1)', 'A hazy IPA, 6.5% ABV.'],
+    ['A hazy IPA, 6.5% ABV. <&#1;img src=x onerror=alert(1)', 'A hazy IPA, 6.5% ABV.'],
+  ])('stores %j without its unclosed element tag, with its ABV', async (description, cleaned) => {
+    const { row } = await clean(description);
+    expect(row).toEqual({ brew_description_cleaned: cleaned, cleanup_source: 'deterministic', abv: 6.5 });
+  });
+
   it('queues a beer whose description has no ABV for Perplexity', async () => {
     const { row, sendBatch } = await clean('A crisp, clean pour');
     expect(row).toEqual({ brew_description_cleaned: 'A crisp, clean pour.', cleanup_source: 'deterministic', abv: null });

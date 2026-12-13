@@ -122,7 +122,7 @@ export type TriggerEnrichmentRequest = z.infer<typeof TriggerEnrichmentRequestSc
 export const EnrichmentMessageSchema = z.object({
   beerId: z.string(),
   beerName: z.string(),
-  brewer: z.string(),
+  brewer: z.string().nullable().transform((brewer) => brewer ?? ''),
   /**
    * `.nullable().optional()`: EnrichmentMessage.descriptionHash in ../types
    * is a required-but-nullable field (null is a legitimate "no description"

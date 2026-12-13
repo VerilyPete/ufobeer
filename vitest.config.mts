@@ -1,5 +1,6 @@
 import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-plugin';
 import { configDefaults, defineConfig } from 'vitest/config';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { readQueueConsumers } from './test/support/queueConsumers.mts';
 
@@ -40,7 +41,7 @@ export default defineConfig({
 	test: {
 		testTimeout: 30000,
 		clearMocks: true,
-		provide: { queueConsumers: readQueueConsumers(), usageBench: process.env.USAGE_BENCH === '1' },
+		provide: { queueConsumers: readQueueConsumers(), schemaSql: readFileSync('./schema.sql', 'utf8'), usageBench: process.env.USAGE_BENCH === '1' },
 		...(isGoldenContract
 			? { include: ['contract-test/**/*.contract.test.ts'] }
 			: { exclude: [...configDefaults.exclude, 'contract-test/**'] }),

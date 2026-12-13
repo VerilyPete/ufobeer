@@ -206,11 +206,16 @@ async function serveStaleFallback(
 // Shared Taplist Core (used by GET /beers live path and cron refresh)
 // ============================================================================
 
+function isTimeoutError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'TimeoutError';
+}
+
 /**
  * Result of the shared fetch-merge-cache taplist core.
  *
- * ok=false means the upstream returned a non-2xx (upstreamStatus set).
- * Exceptions propagate to the caller: handleBeerList converts them to a
+ * ok=false means the upstream returned a non-2xx (upstreamStatus set) or
+ * timed out (upstreamStatus 0), so a timeout gets the stale fallback or 502.
+ * Other exceptions propagate to the caller: handleBeerList converts them to a
  * stale-cache fallback or 500; refreshTaplistForStore logs and reports
  * failure. Response construction, conditional-request handling, and the
  * per-caller merge logging stay at the call sites.
@@ -255,10 +260,26 @@ async function fetchMergeAndCacheTaplist(
   }
 
   // 2. Fetch from Flying Saucer (timeout guards against a hung upstream)
-  const fsResp = await fetch(urlResult.url, {
-    headers: { 'User-Agent': 'BeerSelector/1.0' },
-    signal: AbortSignal.timeout(UPSTREAM_TAPLIST_TIMEOUT_MS),
-  });
+  const timedOut = (): TaplistCoreResult => {
+    logError('upstream.flying_saucer.timeout', `No complete response within ${UPSTREAM_TAPLIST_TIMEOUT_MS} ms`, {
+      requestId,
+      storeId,
+      timeoutMs: UPSTREAM_TAPLIST_TIMEOUT_MS,
+    });
+    return { ok: false, upstreamLatencyMs: Date.now() - startTime, upstreamStatus: 0 };
+  };
+
+  let fsResp: Response;
+  try {
+    fsResp = await fetch(urlResult.url, {
+      headers: { 'User-Agent': 'BeerSelector/1.0' },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(UPSTREAM_TAPLIST_TIMEOUT_MS),
+    });
+  } catch (error) {
+    if (isTimeoutError(error)) return timedOut();
+    throw error;
+  }
 
   const upstreamLatencyMs = Date.now() - startTime;
 
@@ -288,6 +309,7 @@ async function fetchMergeAndCacheTaplist(
       });
       return { ok: false, upstreamLatencyMs, upstreamStatus: fsResp.status };
     }
+    if (isTimeoutError(error)) return timedOut();
     throw error;
   }
 
@@ -585,7 +607,7 @@ export async function handleBeerList(
         response: conditionalResponse,
         beersReturned: 0,
         upstreamLatencyMs,
-        cacheOutcome: 'conditional',
+        cacheOutcome: freshRequested ? 'bypass' : 'conditional',
       };
     }
 

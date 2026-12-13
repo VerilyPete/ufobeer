@@ -52,7 +52,7 @@ function sanitizeForPrompt(text: string): string {
 
 export class PerplexityError extends Error {
   constructor(
-    readonly kind: 'configuration' | 'http' | 'invalid_response',
+    readonly kind: 'configuration' | 'http' | 'redirect' | 'invalid_response',
     message: string,
     readonly status?: number,
   ) {
@@ -123,6 +123,7 @@ export async function fetchAbvFromPerplexity(
   try {
     const response = await fetch('https://api.perplexity.ai/v1/sonar', {
       method: 'POST',
+      redirect: 'manual',
       signal: AbortSignal.timeout(PERPLEXITY_TIMEOUT_MS),
       headers: {
         'Authorization': `Bearer ${env.PERPLEXITY_API_KEY}`,
@@ -150,6 +151,10 @@ export async function fetchAbvFromPerplexity(
         },
       }),
     });
+
+    if (response.status >= 300 && response.status < 400) {
+      throw new PerplexityError('redirect', `Perplexity API redirected with ${response.status}`, response.status);
+    }
 
     if (!response.ok) {
       await logHttpFailure(response);

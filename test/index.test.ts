@@ -18,8 +18,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import worker from '../src/index';
-import { trackRequest } from '../src/analytics';
-import { validateApiKey, authorizeAdmin } from '../src/auth';
+import { trackRequest, trackRateLimit } from '../src/analytics';
+import { validateApiKey, authorizeAdmin, authorizeUsageReport } from '../src/auth';
 import { writeAuditLog, writeAdminAuditLog } from '../src/audit';
 import { handleBeerList } from '../src/handlers';
 import type { Env } from '../src/types';
@@ -62,6 +62,7 @@ vi.mock('../src/auth', async (importOriginal) => {
       new Error('D1_ERROR: no such table: audit_log (SQLite error: no such table)')
     ),
     authorizeAdmin: vi.fn().mockResolvedValue({ authorized: false, error: 'Missing admin credentials' }),
+    authorizeUsageReport: vi.fn(real.authorizeUsageReport),
   };
 });
 
@@ -294,6 +295,58 @@ describe('rate limiter wiring', () => {
 
     expect(response.status).toBe(503);
     expect(response.headers.get('Retry-After')).toBe('10');
+  });
+
+  type PostAuthLimiter = {
+    readonly name: string;
+    readonly request: () => Request;
+    readonly allowedBefore: number;
+    readonly overLimitCount: number;
+  };
+
+  const postAuthLimiters: readonly PostAuthLimiter[] = [
+    { name: 'the shared per-key limiter', request: () => createGetRequest('/beers?sid=13879'), allowedBefore: 1, overLimitCount: 61 },
+    {
+      name: 'the /beers/sync limiter',
+      request: () => new Request('https://api.ufobeer.app/beers/sync', { method: 'POST', headers: { 'X-API-Key': 'test-api-key' }, body: '{}' }),
+      allowedBefore: 2,
+      overLimitCount: 11,
+    },
+    {
+      name: 'the /usage limiter',
+      request: () => new Request('https://api.ufobeer.app/usage', { method: 'POST', headers: { 'X-API-Key': 'test-api-key' }, body: '{}' }),
+      allowedBefore: 1,
+      overLimitCount: 7,
+    },
+    { name: 'the /reports/usage limiter', request: () => createGetRequest('/reports/usage?view=daily'), allowedBefore: 1, overLimitCount: 61 },
+  ];
+
+  const reachLimiter = (first: Mock, allowedBefore: number): void => {
+    Array.from({ length: allowedBefore }).forEach(() => first.mockResolvedValueOnce({ request_count: 1 }));
+    vi.mocked(validateApiKey).mockResolvedValueOnce({ valid: true, apiKeyHash: 'hash-123' });
+    vi.mocked(authorizeUsageReport).mockResolvedValueOnce(true);
+  };
+
+  it.each(postAuthLimiters)('does not count a degraded 503 from $name as a rate-limit event', async ({ request, allowedBefore }) => {
+    const { db, first } = createSequencedDbMock();
+    reachLimiter(first, allowedBefore);
+    first.mockRejectedValueOnce(new Error('D1 unavailable'));
+
+    const response = await worker.fetch(request(), createMockEnv({ db }), createMockCtx());
+
+    expect(response.status).toBe(503);
+    expect(trackRateLimit).not.toHaveBeenCalled();
+  });
+
+  it.each(postAuthLimiters)('counts a 429 from $name as a rate-limit event', async ({ request, allowedBefore, overLimitCount }) => {
+    const { db, first } = createSequencedDbMock();
+    reachLimiter(first, allowedBefore);
+    first.mockResolvedValueOnce({ request_count: overLimitCount });
+
+    const response = await worker.fetch(request(), createMockEnv({ db }), createMockCtx());
+
+    expect(response.status).toBe(429);
+    expect(trackRateLimit).toHaveBeenCalledTimes(1);
   });
 
   it('throttles /health under the pre-auth limit', async () => {
@@ -546,21 +599,24 @@ describe('GET /beers fresh=true admin gate', () => {
     });
   }
 
-  it('returns 403 when fresh=true is requested with no API key at all', async () => {
+  it('returns 401 when fresh=true is requested with no API key at all', async () => {
     const { db, first } = createSequencedDbMock();
     first.mockResolvedValueOnce({ request_count: 1 }); // pre-auth limiter
+    vi.mocked(validateApiKey).mockResolvedValueOnce({ valid: false, apiKeyHash: null });
     const env = createMockEnv({ db });
     const ctx = createMockCtx();
 
     const response = await worker.fetch(createFreshRequest(), env, ctx);
 
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(401);
+    expect(authorizeAdmin).not.toHaveBeenCalled();
     expect(handleBeerList).not.toHaveBeenCalled();
   });
 
   it('returns 403 when fresh=true is requested with a plain app key (no admin secret)', async () => {
     const { db, first } = createSequencedDbMock();
     first.mockResolvedValueOnce({ request_count: 1 }); // pre-auth limiter
+    vi.mocked(validateApiKey).mockResolvedValueOnce({ valid: true, apiKeyHash: 'hash-app' });
     const env = createMockEnv({ db });
     const ctx = createMockCtx();
 
@@ -630,8 +686,8 @@ describe('GET /beers fresh=true admin gate', () => {
 describe('POST /admin/dlq/acknowledge audit fidelity', () => {
   /**
    * A DB mock that sequences .first() calls (rate limiters, via `first`)
-   * the same way createSequencedDbMock does, but gives the
-   * `UPDATE dlq_messages ... WHERE id IN (...)` statement a `.run()` that
+   * the same way createSequencedDbMock does, but gives the batched
+   * `UPDATE dlq_messages ... WHERE id IN (...)` statement a result that
    * reports a caller-chosen `meta.changes`, so a partial acknowledge (fewer
    * rows changed than requested) can actually be exercised end to end
    * through the real handleDlqAcknowledge handler.
@@ -639,22 +695,13 @@ describe('POST /admin/dlq/acknowledge audit fidelity', () => {
   function createDlqAcknowledgeDbMock(changes: number): { db: D1Database; first: ReturnType<typeof vi.fn> } {
     const first = vi.fn();
     const db = {
-      prepare: vi.fn().mockImplementation((sql: string) => {
-        if (sql.includes('UPDATE dlq_messages')) {
-          return {
-            bind: vi.fn().mockReturnValue({
-              run: vi.fn().mockResolvedValue({ meta: { changes } }),
-            }),
-          };
-        }
-        return {
-          bind: vi.fn().mockReturnValue({
-            first,
-            run: vi.fn().mockResolvedValue({ success: true }),
-          }),
-        };
-      }),
-      batch: vi.fn().mockResolvedValue([]),
+      prepare: vi.fn().mockImplementation(() => ({
+        bind: vi.fn().mockReturnValue({
+          first,
+          run: vi.fn().mockResolvedValue({ success: true }),
+        }),
+      })),
+      batch: vi.fn().mockResolvedValue([{ meta: { changes } }]),
     } as unknown as D1Database;
     return { db, first };
   }
