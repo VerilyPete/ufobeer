@@ -338,7 +338,7 @@ Manually trigger enrichment processing for beers missing ABV.
 
 ### POST /admin/cleanup/trigger
 
-Trigger description cleanup. One run every 5 minutes (dry runs are exempt).
+Trigger description cleanup. One run every 5 minutes (dry runs are exempt). A run claims the window in one conditional `system_state` write just before it queues anything, so concurrent triggers cannot both run; a preview, a dry run, or a run that finds nothing to clean does not start it. A refused run gets 429 `OPERATION_IN_PROGRESS` with a `Retry-After` header and `error.retry_after_seconds`.
 
 **JSON Body:**
 - `mode` (required) - `missing`: beers never cleaned and not yet queued. `all`: beers whose cleaned text came from legacy cleanup or an older `CLEANUP_VERSION`. Their current cleaned text keeps being served until the re-clean rewrites it.
