@@ -67,9 +67,35 @@ function parseEntry(raw: string | null): CooldownEntry | null {
 export const MAX_TRACKED_KEYS = 1000;
 
 const isolateState = new Map<string, CooldownEntry>();
+let overflowState: CooldownEntry | undefined;
 
 export function resetFallbackForTesting(): void {
   isolateState.clear();
+  overflowState = undefined;
+}
+
+function isExpired(entry: CooldownEntry, now: number): boolean {
+  return now - entry.lastSent >= COOLDOWN_MS;
+}
+
+function evictExpired(now: number): void {
+  [...isolateState]
+    .filter(([, entry]) => isExpired(entry, now))
+    .forEach(([key]) => isolateState.delete(key));
+}
+
+function canTrack(key: string, now: number): boolean {
+  if (isolateState.has(key) || isolateState.size < MAX_TRACKED_KEYS) return true;
+  evictExpired(now);
+  return isolateState.size < MAX_TRACKED_KEYS;
+}
+
+function recordLocal(key: string, tracked: boolean, entry: CooldownEntry): void {
+  if (tracked) {
+    isolateState.set(key, entry);
+    return;
+  }
+  overflowState = entry;
 }
 
 export function trackedKeyCountForTesting(): number {
@@ -131,16 +157,17 @@ export async function checkCooldown(
   const storedKey = storageKey(key);
   const stored = await readStoredEntry(store, storedKey);
   const readFailed = stored === STORE_UNAVAILABLE;
-  const local = isolateState.get(key);
+  const tracked = canTrack(key, now);
+  const local = tracked ? isolateState.get(key) : overflowState;
   const lastSent = latestSend([readFailed ? null : stored, local]);
 
   if (lastSent !== null && now - lastSent < COOLDOWN_MS) {
     const suppressedCount = (local?.suppressedCount ?? 0) + 1;
-    isolateState.set(key, { lastSent, suppressedCount });
+    recordLocal(key, tracked, { lastSent, suppressedCount });
     return { shouldSend: false, suppressedCount, degraded: readFailed };
   }
 
-  isolateState.set(key, { lastSent: now, suppressedCount: 0 });
+  recordLocal(key, tracked, { lastSent: now, suppressedCount: 0 });
   const written = readFailed ? false : await writeSend(store, storedKey, now);
   return { shouldSend: true, suppressedCount: local?.suppressedCount ?? 0, degraded: !written };
 }
