@@ -377,6 +377,24 @@ describe('reserveEmailSlot: opening a stored window after a failed write', () =>
 
     expect(results).toEqual([true, true, true, true, false]);
   });
+
+  it('does not count a reservation that a full degraded window denied after its write failed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const isolate = await loadIsolate();
+    const reserve = reserverFor(makeModalStore());
+
+    const results = [
+      await reserve(isolate, 0, HEALTHY),
+      await reserve(isolate, 200, READ_FAILS),
+      await reserve(isolate, 201, READ_FAILS),
+      await reserve(isolate, 300, READ_FAILS),
+      await reserve(isolate, 301, WRITE_FAILS),
+      await reserve(isolate, 302, HEALTHY),
+      await reserve(isolate, 303, HEALTHY),
+    ];
+
+    expect(results).toEqual([true, true, true, true, false, true, true]);
+  });
 });
 
 function makeChangingWindowStore(windowAt: (read: number) => { readonly windowStart: number; readonly count: number }): EmailCapStore {
@@ -439,4 +457,146 @@ describe('reserveEmailSlot: remembered stored windows', () => {
     expect(first.allowed).toBe(false);
     expect(afterOneWindow).toEqual({ allowed: true, degraded: true });
   });
+});
+
+function seededRandom(seed: number): () => number {
+  const state = { value: seed >>> 0 };
+  return () => {
+    state.value = (state.value + 0x6d2b79f5) >>> 0;
+    const mixed = Math.imul(state.value ^ (state.value >>> 15), 1 | state.value);
+    const spread = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((spread ^ (spread >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function pick<T>(random: () => number, items: ReadonlyArray<T>): T {
+  const item = items[Math.floor(random() * items.length)];
+  if (item === undefined) throw new Error('pick from an empty list');
+  return item;
+}
+
+const PROPERTY_MODES: ReadonlyArray<SharedStoreMode> = [
+  HEALTHY,
+  HEALTHY,
+  READ_FAILS,
+  WRITE_FAILS,
+  { readFails: true, writeFails: true },
+];
+
+type CapStep = { readonly isolate: number; readonly at: number; readonly mode: SharedStoreMode };
+
+type CapShape = {
+  readonly length: number;
+  readonly isolates: number;
+  readonly gaps: ReadonlyArray<number>;
+};
+
+function generateCapSteps(seed: number, shape: CapShape): ReadonlyArray<CapStep> {
+  const random = seededRandom(seed);
+  return Array.from({ length: shape.length }).reduce<ReadonlyArray<CapStep>>((steps) => {
+    const previous = steps[steps.length - 1];
+    const at = previous === undefined ? 0 : previous.at + pick(random, shape.gaps);
+    const isolate = Math.floor(random() * shape.isolates);
+    return [...steps, { isolate, at, mode: pick(random, PROPERTY_MODES) }];
+  }, []);
+}
+
+type CapWindow = { readonly windowStart: number; readonly count: number };
+
+function isOpenAt(window: CapWindow | undefined, at: number): window is CapWindow {
+  return window !== undefined && at - window.windowStart < COOLDOWN_MS;
+}
+
+function countedIn(window: CapWindow | undefined, at: number): CapWindow {
+  return isOpenAt(window, at) ? { windowStart: window.windowStart, count: window.count + 1 } : { windowStart: at, count: 1 };
+}
+
+function makeMainModel() {
+  const stored: { window: CapWindow | undefined } = { window: undefined };
+  const fallback = new Map<number, CapWindow>();
+  const exhaustedAt = (window: CapWindow | undefined, at: number): boolean =>
+    isOpenAt(window, at) && window.count >= MAX_EMAILS_PER_WINDOW;
+  const usesFallback = (step: CapStep): boolean =>
+    step.mode.readFails || (!exhaustedAt(stored.window, step.at) && step.mode.writeFails);
+  return {
+    denies(step: CapStep): boolean {
+      if (!step.mode.readFails && exhaustedAt(stored.window, step.at)) return true;
+      return usesFallback(step) && exhaustedAt(fallback.get(step.isolate), step.at);
+    },
+    recordSend(step: CapStep): void {
+      if (usesFallback(step)) {
+        fallback.set(step.isolate, countedIn(fallback.get(step.isolate), step.at));
+        return;
+      }
+      stored.window = countedIn(stored.window, step.at);
+    },
+  };
+}
+
+type CapViolation = { readonly seed: number; readonly step: number; readonly rule: string };
+
+async function runCapSequence(seed: number, steps: ReadonlyArray<CapStep>, isolateCount: number) {
+  const isolates = [];
+  for (const _ of Array.from({ length: isolateCount })) isolates.push(await loadIsolate());
+  const store = makeModalStore();
+  const main = makeMainModel();
+  const sends: number[] = [];
+  const violations: CapViolation[] = [];
+
+  for (const [index, step] of steps.entries()) {
+    const isolate = isolates[step.isolate];
+    if (isolate === undefined) throw new Error('unknown isolate');
+    const mainDenies = main.denies(step);
+    const recentSends = sends.filter((sentAt) => step.at - sentAt < COOLDOWN_MS).length;
+    store.mode = step.mode;
+
+    const { allowed } = await isolate.reserveEmailSlot(store, step.at);
+
+    if (allowed && mainDenies) violations.push({ seed, step: index, rule: 'allowed where main denies' });
+    if (!allowed && recentSends < MAX_EMAILS_PER_WINDOW) {
+      violations.push({ seed, step: index, rule: 'denied with fewer than the cap sent in the last window' });
+    }
+    if (allowed) {
+      main.recordSend(step);
+      sends.push(step.at);
+    }
+  }
+  return violations;
+}
+
+async function capViolations(options: { readonly seeds: number; readonly shape: CapShape }) {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const violations: CapViolation[] = [];
+  for (const seed of Array.from({ length: options.seeds }, (_, index) => index + 1)) {
+    violations.push(...(await runCapSequence(seed, generateCapSteps(seed, options.shape), options.shape.isolates)));
+  }
+  return violations;
+}
+
+describe('reserveEmailSlot: decisions against a reference model over generated sequences', () => {
+  it('never allows where main would deny and never denies without a full window of sends', async () => {
+    const violations = await capViolations({
+      seeds: 3000,
+      shape: {
+        length: 16,
+        isolates: 3,
+        gaps: [0, 1, SECOND, SECOND, 20 * SECOND, COOLDOWN_MS / 3, COOLDOWN_MS / 2, COOLDOWN_MS - 1, COOLDOWN_MS, COOLDOWN_MS + 1],
+      },
+    });
+
+    expect(violations.slice(0, 5)).toEqual([]);
+  }, 60_000);
+
+  it('keeps both bounds when two isolates reserve densely around window boundaries', async () => {
+    const violations = await capViolations({
+      seeds: 3000,
+      shape: {
+        length: 20,
+        isolates: 2,
+        gaps: [0, 1, SECOND, SECOND, 10 * SECOND, 10 * SECOND, COOLDOWN_MS / 4, COOLDOWN_MS / 2, COOLDOWN_MS - 1, COOLDOWN_MS],
+      },
+    });
+
+    expect(violations.slice(0, 5)).toEqual([]);
+  }, 60_000);
 });
