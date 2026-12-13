@@ -92,6 +92,29 @@ function extractErrorMessage(body: Record<string, unknown>): string | undefined 
   return undefined;
 }
 
+const ROUTE_METHODS: ReadonlyMap<string, string> = new Map([
+  ['/beers', 'GET'],
+  ['/beers/batch', 'POST'],
+  ['/beers/sync', 'POST'],
+  ['/usage', 'POST'],
+  ['/reports/usage', 'GET'],
+]);
+
+const ADMIN_ROUTE_METHODS: ReadonlyMap<string, string> = new Map([
+  ['/admin/dlq', 'GET'],
+  ['/admin/dlq/stats', 'GET'],
+  ['/admin/dlq/replay', 'POST'],
+  ['/admin/dlq/acknowledge', 'POST'],
+  ['/admin/enrich/trigger', 'POST'],
+  ['/admin/cleanup/trigger', 'POST'],
+]);
+
+function disallowedMethodAllow(routes: ReadonlyMap<string, string>, pathname: string, method: string): string | null {
+  const allowed = routes.get(pathname);
+  if (allowed === undefined || allowed === method) return null;
+  return allowed;
+}
+
 // ============================================================================
 // Admin Response Analytics Helper
 // ============================================================================
@@ -250,6 +273,17 @@ export default {
       clientIdentifier: authResult.apiKeyHash ?? requestContext.clientIdentifier,
     };
     const respondAuthed = respondAs(authedContext);
+    const methodNotAllowed = (allow: string): Promise<Response> => respondAuthed(
+      { error: 'Method Not Allowed', requestId: authedContext.requestId },
+      405,
+      { Allow: allow },
+      'Method not allowed'
+    );
+
+    const routeAllow = disallowedMethodAllow(ROUTE_METHODS, url.pathname, request.method);
+    if (routeAllow !== null) {
+      return methodNotAllowed(routeAllow);
+    }
 
     // Restrict fresh=true (GET /beers cache bypass) to admin-authenticated
     // callers. A normal mobile credential must not be able to force a Flying
@@ -566,6 +600,11 @@ export default {
           rateLimitHeaders,
           'Admin auth failed'
         );
+      }
+
+      const adminRouteAllow = disallowedMethodAllow(ADMIN_ROUTE_METHODS, url.pathname, request.method);
+      if (adminRouteAllow !== null) {
+        return methodNotAllowed(adminRouteAllow);
       }
 
       // Route: GET /admin/dlq
