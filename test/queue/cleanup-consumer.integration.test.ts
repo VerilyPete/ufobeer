@@ -120,6 +120,15 @@ describe('description cleanup consumer (real D1)', () => {
     });
   });
 
+  it('stores the ABV after an arrow rather than a later beer\'s ABV', async () => {
+    const { row } = await clean('Our IPA -> 6.5% ABV. Try the double at 9% ABV.');
+    expect(row).toEqual({
+      brew_description_cleaned: 'Our IPA -> 6.5% ABV. Try the double at 9% ABV.',
+      cleanup_source: 'deterministic',
+      abv: 6.5,
+    });
+  });
+
   it('stores no tag opening when a control character hid the tag from the scanner', async () => {
     const { row } = await clean('A hazy IPA <&#1;img src=x onerror=alert(1)');
     expect(row?.brew_description_cleaned).toBe('A hazy IPA.');

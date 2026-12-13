@@ -134,6 +134,36 @@ describe('extractABV percentages qualified by a comparison', () => {
     expect(extractABV(description)).toBe(expected);
   });
 
+  it.each([
+    ['->', 'Our IPA -> 6.5% ABV. Try the double at 9% ABV.'],
+    ['=>', 'Our IPA => 6.5% ABV. Try the double at 9% ABV.'],
+    ['-->', 'Our IPA --> 6.5% ABV. Try the double at 9% ABV.'],
+    ['==>', 'Our IPA ==> 6.5% ABV. Try the double at 9% ABV.'],
+    ['-> with no space', 'Our IPA ->6.5% ABV. Try the double at 9% ABV.'],
+    ['<-', 'Our IPA <- 6.5% ABV. Try the double at 9% ABV.'],
+  ])('reads a percentage after the arrow %s as unqualified', (_case, description) => {
+    expect(extractABV(description)).toBe(6.5);
+  });
+
+  it.each([
+    ['under', 'A light lager, under 5% ABV.', 5],
+    ['up to', 'Our barrel series runs up to 12% ABV.', 12],
+    ['over', 'A big stout, over 9% ABV.', 9],
+    ['a greater-than-or-equal sign', 'Imperial strength (>= 8% ABV).', 8],
+    ['a greater-than sign', 'Strong ale: > 5% ABV', 5],
+    ['a less-than sign', 'Session IPA (<5% ABV)', 5],
+    ['an arrow after the label', '5% ABV -> smooth finish.', 5],
+    ['a label before the number', 'ABV: 6.5%', 6.5],
+    ['an earlier strength in brackets', '6.5% ABV (was 7%)', 6.5],
+    ['a qualified percentage before an unqualified one', 'Kept under 5% ABV, this one pours at 4.2% ABV.', 4.2],
+    ['a qualified percentage after an unqualified one', 'A 4.2% ABV session ale, well under 5% ABV.', 4.2],
+    ['two arrows before the only percentage', 'Hazy -> juicy -> 6.8% ABV', 6.8],
+    ['arrows before both percentages', 'Pale ale -> 5.2% ABV, imperial -> 9.1% ABV.', 5.2],
+    ['a less-than-or-equal sign before another number', 'IBU <= 20 and 5% ABV', 5],
+  ])('reads realistic copy with %s', (_case, description, expected) => {
+    expect(extractABV(description)).toBe(expected);
+  });
+
   it('does not read a word ending in a qualifier as one', () => {
     expect(extractABV('Thunder 5% ABV. Thunderous 6% ABV.')).toBe(5);
   });
