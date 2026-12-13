@@ -145,7 +145,7 @@ export async function getEnrichmentForBeerIds(
 export function extractABV(description: string | undefined): number | null {
   if (!description) return null;
 
-  const plainText = description.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/gi, ' ');
+  const plainText = description.replace(/<[^<>]*>/g, ' ').replace(/&nbsp;/gi, ' ');
 
   // A number must be a whole token: ".5", "5,2" and "0,5" never read as 5, 2 or 0.
   // A sentence-ending period does not count: "balanced beer.11.8% abv" is 11.8.

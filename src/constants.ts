@@ -461,8 +461,9 @@ export const MAX_CLEANUP_GUARD_EDITS = 5;
  * cleanup trigger with mode 'all' to re-clean rows from older versions.
  *
  * 1: mojibake repair before sanitizing
+ * 2: unclosed tags stripped; linear-time tag stripping
  */
-export const CLEANUP_VERSION = 1;
+export const CLEANUP_VERSION = 2;
 
 /**
  * Version of how GET /beers reshapes upstream fields, folded into the taplist
