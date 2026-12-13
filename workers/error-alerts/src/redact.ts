@@ -23,7 +23,12 @@ function headerPattern(keys: string): RegExp {
 }
 
 const TOKEN_CHAR = String.raw`(?:[A-Za-z0-9_+/-]|%2[BbFf])`;
-const TOKEN_PADDING = String.raw`(?:=|%3[Dd])`;
+const PADDING_NOT_BEFORE_TOKEN = String.raw`(?:=|%3[Dd](?!${TOKEN_CHAR}))`;
+const ENCODED_PADDING_START_BEFORE_TOKEN = String.raw`%(?=3[Dd]${TOKEN_CHAR})`;
+const TOKEN_RUN_WITH_PADDING = new RegExp(
+  String.raw`(${TOKEN_CHAR}+)(${PADDING_NOT_BEFORE_TOKEN}*(?:${ENCODED_PADDING_START_BEFORE_TOKEN})?)(?=(${TOKEN_CHAR})?)`,
+  'g',
+);
 const MIN_CASE_CHANGES_IN_SLASHED_TOKEN = 6;
 
 function decodeTokenRun(run: string): string {
@@ -41,6 +46,20 @@ function looksLikeToken(run: string): boolean {
   if (run.length < TOKEN_MIN_LENGTH) return false;
   if (/[\d+=]/.test(run)) return true;
   return run.includes('/') && caseChanges(run) >= MIN_CASE_CHANGES_IN_SLASHED_TOKEN;
+}
+
+function redactTokenRun(run: string): string {
+  return looksLikeToken(decodeTokenRun(run)) ? '[redacted-token]' : run;
+}
+
+function redactTokenWithPadding(options: {
+  readonly run: string;
+  readonly padding: string;
+  readonly nextTokenChar: string | undefined;
+}): string {
+  const { run, padding, nextTokenChar } = options;
+  if (padding !== '' && nextTokenChar === undefined) return redactTokenRun(`${run}${padding}`);
+  return `${redactTokenRun(run)}${padding}`;
 }
 
 const IPV6_GROUP_COUNT = 8;
@@ -89,8 +108,9 @@ const REDACTION_RULES: ReadonlyArray<RedactionRule> = [
   // hashes, JWT segments — without flagging ordinary long English words
   // (which rarely contain digits).
   {
-    pattern: new RegExp(String.raw`${TOKEN_CHAR}+(?:${TOKEN_PADDING}+(?!${TOKEN_CHAR}|${TOKEN_PADDING}))?`, 'g'),
-    replace: (match) => (looksLikeToken(decodeTokenRun(match)) ? '[redacted-token]' : match),
+    pattern: TOKEN_RUN_WITH_PADDING,
+    replace: (_match, [run, padding, nextTokenChar]) =>
+      redactTokenWithPadding({ run: run ?? '', padding: padding ?? '', nextTokenChar }),
   },
 ];
 
