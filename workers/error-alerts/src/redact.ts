@@ -8,44 +8,59 @@ export const TRUNCATION_MARKER = '… [truncated]';
 
 type RedactionRule = {
   readonly pattern: RegExp;
-  readonly replace: (match: string, group: string | undefined) => string;
+  readonly replace: (match: string, groups: ReadonlyArray<string | undefined>) => string;
 };
 
 const TOKEN_MIN_LENGTH = 24;
+
+const HEADER_VALUE = String.raw`(?:"(?:[^"\\\r\n]|\\.)*"?|'(?:[^'\\\r\n]|\\.)*'?|[^\r\n]+)`;
 
 const REDACTION_RULES: ReadonlyArray<RedactionRule> = [
   // `Authorization: <value>` / `X-Api-Key: <value>` / `X-Admin-Secret: <value>` header lines
   // — consume the rest of the line, since a header value like `Bearer <token>` is more
   // than one whitespace-delimited word.
   {
-    pattern: /\b(authorization|x-api-key|x-admin-secret)\s*:\s*[^\n\r]+/gi,
-    replace: (_match, header) => `${header ?? ''}: [redacted]`,
+    pattern: new RegExp(String.raw`\b(authorization|x-api-key|x-admin-secret)(["']?)\s*:\s*${HEADER_VALUE}`, 'gi'),
+    replace: (_match, [header, quote]) => `${header ?? ''}${quote ?? ''}: [redacted]`,
   },
   // `Cookie: ...` header lines — redact the whole value, since a cookie
   // line typically packs more than one credential.
   {
-    pattern: /\bcookie\s*:\s*[^\n\r]+/gi,
-    replace: () => 'Cookie: [redacted]',
+    pattern: new RegExp(String.raw`\bcookie(["']?)\s*:\s*${HEADER_VALUE}`, 'gi'),
+    replace: (_match, [quote]) => `Cookie${quote ?? ''}: [redacted]`,
   },
   // Email addresses.
   {
     pattern: /[\w.+-]+(@[\w-]+\.[\w.-]*\w)?/g,
-    replace: (match, domain) => (domain === undefined ? match : '[redacted-email]'),
+    replace: (match, [domain]) => (domain === undefined ? match : '[redacted-email]'),
+  },
+  {
+    pattern: /\b(?:\d{1,3}\.){3}\d{1,3}\b/g,
+    replace: () => '[redacted-ip]',
+  },
+  {
+    pattern: /(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])/gi,
+    replace: (match) => (match.includes('::') || /[a-f]/i.test(match) ? '[redacted-ip]' : match),
   },
   // Long alphanumeric runs that mix letters and digits — tokens, API keys,
   // hashes, JWT segments — without flagging ordinary long English words
   // (which rarely contain digits).
   {
-    pattern: /[A-Za-z0-9_-]+/g,
+    pattern: /[A-Za-z0-9_+/-]+=*/g,
     replace: (match) => (match.length >= TOKEN_MIN_LENGTH && /\d/.test(match) ? '[redacted-token]' : match),
   },
 ];
 
+function capturedGroups(replacerArgs: readonly unknown[]): ReadonlyArray<string | undefined> {
+  const offsetIndex = replacerArgs.findIndex((arg) => typeof arg === 'number');
+  return replacerArgs.slice(0, offsetIndex).map((arg) => (typeof arg === 'string' ? arg : undefined));
+}
+
 export function redact(text: string): string {
   return REDACTION_RULES.reduce(
     (acc, rule) =>
-      acc.replace(rule.pattern, (match: string, group: unknown) =>
-        rule.replace(match, typeof group === 'string' ? group : undefined),
+      acc.replace(rule.pattern, (match: string, ...replacerArgs: unknown[]) =>
+        rule.replace(match, capturedGroups(replacerArgs)),
       ),
     text,
   );
