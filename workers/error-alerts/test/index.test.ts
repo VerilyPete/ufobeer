@@ -61,6 +61,26 @@ function makeThrowingKv(): CooldownStore {
 	};
 }
 
+function makeRateLimitedKv(options: { readonly allowedWrites: number }): CooldownStore & {
+	readonly writes: () => number;
+} {
+	const data = new Map<string, string>();
+	const attempts: string[] = [];
+	return {
+		writes: () => attempts.length,
+		async get(key: string) {
+			return data.get(key) ?? null;
+		},
+		async put(key: string, value: string) {
+			attempts.push(key);
+			if (attempts.length > options.allowedWrites) {
+				throw new Error('KV PUT failed: 429 Too Many Requests');
+			}
+			data.set(key, value);
+		},
+	};
+}
+
 function makeEnv(
 	kv: CooldownStore = makeFakeKv(),
 ): { SEND_EMAIL: { send: ReturnType<typeof vi.fn> }; TO_ADDRESS: string; COOLDOWN_KV: CooldownStore } {
@@ -273,5 +293,20 @@ describe('tail handler', () => {
 		}
 
 		expect(env.SEND_EMAIL.send).toHaveBeenCalledTimes(MAX_EMAILS_PER_WINDOW);
+	});
+
+	it('keeps a burst suppressed with no extra KV writes when KV rejects writes after the first alert', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const { default: worker } = await import('../src/index');
+		const kv = makeRateLimitedKv({ allowedWrites: 2 });
+		const env = makeEnv(kv);
+		const traces = [makeExceptionTrace('TypeError')];
+
+		await worker.tail(traces, env as unknown as Env);
+		const writesAfterAlert = kv.writes();
+		await Promise.all([1, 2, 3, 4, 5].map(() => worker.tail(traces, env as unknown as Env)));
+
+		expect(env.SEND_EMAIL.send).toHaveBeenCalledOnce();
+		expect(kv.writes()).toBe(writesAfterAlert);
 	});
 });

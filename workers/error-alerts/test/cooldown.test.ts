@@ -135,3 +135,82 @@ describe('checkCooldown: durable store failure', () => {
     expect(sentCount).toBe(1);
   });
 });
+
+// ---------------------------------------------------------------------------
+// checkCooldown — KV write rate limit (one write per second per key)
+// ---------------------------------------------------------------------------
+
+function makeRateLimitedStore(options: { readonly allowedWrites: number }): CooldownStore & {
+  readonly writes: () => number;
+} {
+  const data = new Map<string, string>();
+  const attempts: string[] = [];
+  return {
+    writes: () => attempts.length,
+    async get(key: string) {
+      return data.get(key) ?? null;
+    },
+    async put(key: string, value: string) {
+      attempts.push(key);
+      if (attempts.length > options.allowedWrites) {
+        throw new Error('KV PUT failed: 429 Too Many Requests');
+      }
+      data.set(key, value);
+    },
+  };
+}
+
+describe('checkCooldown: suppressed bursts and rejected writes', () => {
+  it('does not write to the store while an alert is suppressed', async () => {
+    const store = makeRateLimitedStore({ allowedWrites: Number.POSITIVE_INFINITY });
+    const now = Date.now();
+    await checkCooldown(store, 'error:TypeError', now);
+
+    const burst = await Promise.all(
+      [1, 2, 3, 4, 5].map((offset) => checkCooldown(store, 'error:TypeError', now + offset * 100)),
+    );
+
+    expect(burst.every((result) => !result.shouldSend)).toBe(true);
+    expect(store.writes()).toBe(1);
+  });
+
+  it('keeps an alert suppressed when the store rejects writes during the cooldown window', async () => {
+    const store = makeRateLimitedStore({ allowedWrites: 1 });
+    const now = Date.now();
+    await checkCooldown(store, 'error:TypeError', now);
+
+    const results = [
+      await checkCooldown(store, 'error:TypeError', now + 100),
+      await checkCooldown(store, 'error:TypeError', now + 200),
+      await checkCooldown(store, 'error:TypeError', now + 300),
+    ];
+
+    expect(results.map((result) => result.shouldSend)).toEqual([false, false, false]);
+  });
+
+  it('sends once, not once per batch, when the write that opens a new window is rejected', async () => {
+    const store = makeRateLimitedStore({ allowedWrites: 0 });
+    const now = Date.now();
+
+    const results = [
+      await checkCooldown(store, 'error:TypeError', now),
+      await checkCooldown(store, 'error:TypeError', now + 100),
+      await checkCooldown(store, 'error:TypeError', now + 200),
+    ];
+
+    expect(results.map((result) => result.shouldSend)).toEqual([true, false, false]);
+  });
+
+  it('still counts suppressed alerts in the next email from this isolate', async () => {
+    const store = makeRateLimitedStore({ allowedWrites: Number.POSITIVE_INFINITY });
+    const now = Date.now();
+    await checkCooldown(store, 'error:TypeError', now);
+    await checkCooldown(store, 'error:TypeError', now + 100);
+    await checkCooldown(store, 'error:TypeError', now + 200);
+
+    const next = await checkCooldown(store, 'error:TypeError', now + COOLDOWN_MS + 1);
+
+    expect(next.shouldSend).toBe(true);
+    expect(next.suppressedCount).toBe(2);
+  });
+});
