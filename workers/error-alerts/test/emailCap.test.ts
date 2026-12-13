@@ -269,3 +269,72 @@ describe('reserveEmailSlot: two isolates sharing KV', () => {
     expect(later).toEqual([true, false, false]);
   });
 });
+
+type SharedStoreMode = { readonly readFails: boolean; readonly writeFails: boolean };
+
+const HEALTHY: SharedStoreMode = { readFails: false, writeFails: false };
+const READ_FAILS: SharedStoreMode = { readFails: true, writeFails: false };
+
+function makeModalStore(): EmailCapStore & { mode: SharedStoreMode; readonly data: Map<string, string> } {
+  const data = new Map<string, string>();
+  return {
+    data,
+    mode: HEALTHY,
+    async get(key: string) {
+      if (this.mode.readFails) throw new Error('KV unavailable');
+      return data.get(key) ?? null;
+    },
+    async put(key: string, value: string) {
+      if (this.mode.writeFails) throw new Error('KV PUT failed: 429 Too Many Requests');
+      data.set(key, value);
+    },
+  };
+}
+
+function reserverFor(store: ReturnType<typeof makeModalStore>) {
+  return async (
+    isolate: typeof import('../src/emailCap'),
+    seconds: number,
+    mode: SharedStoreMode,
+  ): Promise<boolean> => {
+    store.mode = mode;
+    return (await isolate.reserveEmailSlot(store, seconds * SECOND)).allowed;
+  };
+}
+
+describe('reserveEmailSlot: a read outage that spans a window boundary', () => {
+  it('keeps counting the degraded window that failed reads opened after a fresh isolate opens a stored window', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const isolateA = await loadIsolate();
+    const isolateB = await loadIsolate();
+    const reserve = reserverFor(makeModalStore());
+
+    const results = [
+      await reserve(isolateA, 0, HEALTHY),
+      await reserve(isolateA, 200, READ_FAILS),
+      await reserve(isolateA, 201, READ_FAILS),
+      await reserve(isolateB, 300, HEALTHY),
+      await reserve(isolateA, 301, READ_FAILS),
+      await reserve(isolateA, 302, READ_FAILS),
+      await reserve(isolateA, 303, HEALTHY),
+    ];
+
+    expect(results).toEqual([true, true, true, true, true, false, true]);
+  });
+
+  it('keeps counting the degraded window that failed reads opened when the local window rolls over', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const isolate = await loadIsolate();
+    const reserve = reserverFor(makeModalStore());
+
+    const results = [
+      await reserve(isolate, 0, HEALTHY),
+      await reserve(isolate, 200, READ_FAILS),
+      await reserve(isolate, 201, READ_FAILS),
+      await reserve(isolate, 300, READ_FAILS),
+      await reserve(isolate, 301, READ_FAILS),
+    ];
+
+    expect(results).toEqual([true, true, true, true, false]);
+  });
+});
