@@ -561,7 +561,7 @@ describe('untrusted request paths: encoded credentials', () => {
 });
 
 describe('untrusted request paths: Unicode line separators', () => {
-  const separators = [' ', ' ', '\u0085'];
+  const separators = ['\u2028', '\u2029', '\u0085'];
 
   it.each(separators.map((separator) => ({ code: separator.codePointAt(0)?.toString(16), separator })))(
     'replaces U+$code in the subject and the request line',
