@@ -35,7 +35,7 @@ import {
 } from './auth';
 import type { Env, EnrichmentMessage, CleanupMessage, RequestContext } from './types';
 import { ENABLED_STORE_IDS } from './config';
-import { withResponseHeaders } from './context';
+import { withHandlerResponseHeaders, withResponseHeaders } from './context';
 import {
   checkRateLimit,
   getEndpointRateLimitKey,
@@ -62,6 +62,7 @@ import {
 import { handleLiveness } from './handlers/health';
 import { SYNC_CONSTANTS } from './types';
 import { handleEnrichmentBatch, handleCleanupBatch, handleDlqBatch, handleCleanupDlqBatch } from './queue';
+import { toCleanupMessage, toEnrichmentMessage, validatedBatch } from './queue/validate';
 import { USAGE_RATE_LIMIT_RPM, USAGE_REPORT_RATE_LIMIT_RPM, USAGE_REPORT_ROW_BUDGET } from './constants';
 
 // ============================================================================
@@ -326,7 +327,6 @@ export default {
       }
       const reportLimit = await checkRateLimit(env.DB, USAGE_REPORT_RATE_LIMIT_KEY, USAGE_REPORT_RATE_LIMIT_RPM);
       if (!reportLimit.allowed) {
-        trackRateLimit(env.ANALYTICS, USAGE_REPORT_RATE_LIMIT_KEY, url.pathname);
         if (reportLimit.degraded) {
           return respondAuthed(
             { error: 'Service temporarily unavailable', requestId: requestContext.requestId },
@@ -335,6 +335,7 @@ export default {
             'Rate limiter unavailable (reports)'
           );
         }
+        trackRateLimit(env.ANALYTICS, USAGE_REPORT_RATE_LIMIT_KEY, url.pathname);
         return respondAuthed(
           { error: 'Rate limit exceeded', requestId: requestContext.requestId },
           429,
@@ -397,7 +398,6 @@ export default {
         USAGE_RATE_LIMIT_RPM
       );
       if (!usageLimit.allowed) {
-        trackRateLimit(env.ANALYTICS, requestContext.clientIdentifier, url.pathname);
         if (usageLimit.degraded) {
           return respondAuthed(
             { error: 'Service temporarily unavailable', requestId: authedContext.requestId },
@@ -406,6 +406,7 @@ export default {
             'Rate limiter unavailable (usage)'
           );
         }
+        trackRateLimit(env.ANALYTICS, requestContext.clientIdentifier, url.pathname);
         return respondAuthed(
           { error: 'Rate limit exceeded', requestId: authedContext.requestId },
           429,
@@ -441,7 +442,6 @@ export default {
     const rateLimitResult = await checkRateLimit(env.DB, authedContext.clientIdentifier, rateLimit);
 
     if (!rateLimitResult.allowed) {
-      trackRateLimit(env.ANALYTICS, authedContext.clientIdentifier, url.pathname);
       if (rateLimitResult.degraded) {
         // Limiter could not run (D1 error) — fail closed as transient, not 429.
         auditFresh(503, 'failed');
@@ -452,6 +452,7 @@ export default {
           'Rate limiter unavailable'
         );
       }
+      trackRateLimit(env.ANALYTICS, authedContext.clientIdentifier, url.pathname);
       auditFresh(429, 'failed');
       return respondAuthed(
         { error: 'Rate limit exceeded', requestId: authedContext.requestId },
@@ -519,7 +520,7 @@ export default {
       const refreshed = result.cacheOutcome === 'bypass' && (result.response.status === 200 || result.response.status === 304);
       auditFresh(result.response.status, refreshed ? 'success' : 'failed', { store_id: storeId });
 
-      return result.response;
+      return withHandlerResponseHeaders(result.response);
     }
 
     // Route: POST /beers/batch
@@ -533,7 +534,7 @@ export default {
         responseTimeMs: Date.now() - authedContext.startTime,
       });
       ctx.waitUntil(writeAuditLog(env.DB, authedContext, request.method, url.pathname, result.status));
-      return result;
+      return withHandlerResponseHeaders(result);
     }
 
     // Route: POST /beers/sync (with stricter per-endpoint rate limiting)
@@ -543,7 +544,6 @@ export default {
       const syncRateLimitResult = await checkRateLimit(env.DB, syncRateLimitKey, SYNC_CONSTANTS.RATE_LIMIT_RPM);
 
       if (!syncRateLimitResult.allowed) {
-        trackRateLimit(env.ANALYTICS, authedContext.clientIdentifier, url.pathname);
         if (syncRateLimitResult.degraded) {
           return respondAuthed(
             { error: 'Service temporarily unavailable', requestId: authedContext.requestId },
@@ -552,6 +552,7 @@ export default {
             'Rate limiter unavailable (sync)'
           );
         }
+        trackRateLimit(env.ANALYTICS, authedContext.clientIdentifier, url.pathname);
         return respondAuthed(
           {
             error: 'Rate limit exceeded for sync endpoint',
@@ -584,7 +585,7 @@ export default {
         responseTimeMs: Date.now() - authedContext.startTime,
       });
       ctx.waitUntil(writeAuditLog(env.DB, authedContext, request.method, url.pathname, result.status));
-      return result;
+      return withHandlerResponseHeaders(result);
     }
 
     // ========================================================================
@@ -640,7 +641,7 @@ export default {
             failureReason: result.status === 200 ? undefined : extractErrorMessage(body),
           }
         ));
-        return result;
+        return withHandlerResponseHeaders(result);
       }
 
       // Route: GET /admin/dlq/stats
@@ -657,7 +658,7 @@ export default {
             failureReason: result.status === 200 ? undefined : extractErrorMessage(body),
           }
         ));
-        return result;
+        return withHandlerResponseHeaders(result);
       }
 
       // Route: POST /admin/dlq/replay
@@ -687,7 +688,7 @@ export default {
             failureReason: result.status === 200 ? undefined : extractErrorMessage(body),
           }
         ));
-        return result;
+        return withHandlerResponseHeaders(result);
       }
 
       // Route: POST /admin/dlq/acknowledge
@@ -721,7 +722,7 @@ export default {
             failureReason: result.status === 200 ? undefined : extractErrorMessage(body),
           }
         ));
-        return result;
+        return withHandlerResponseHeaders(result);
       }
 
       // Route: POST /admin/enrich/trigger
@@ -732,11 +733,13 @@ export default {
         let skipReason: 'kill_switch' | 'daily_limit' | 'monthly_limit' | 'no_eligible_beers' | undefined;
         let dailyRemaining = 0;
         let monthlyRemaining = 0;
+        let dryRun = false;
         let body: Record<string, unknown> = {};
         try {
           body = await parseResponseAnalytics(result);
           const data = body['data'] as Record<string, unknown> | undefined;
           beersQueued = (data?.['beers_queued'] as number | undefined) || 0;
+          dryRun = data?.['dry_run'] === true;
           skipReason = data?.['skip_reason'] as typeof skipReason;
           const quota = data?.['quota'] as Record<string, unknown> | undefined;
           const daily = quota?.['daily'] as Record<string, unknown> | undefined;
@@ -747,17 +750,17 @@ export default {
         trackAdminTrigger(env.ANALYTICS, { beersQueued, dailyRemaining, monthlyRemaining, durationMs: Date.now() - operationStart, success: result.status === 200, skipReason });
         ctx.waitUntil(writeAdminAuditLog(
           env.DB, authedContext, 'enrich_trigger',
-          { beers_queued: beersQueued, skip_reason: skipReason, duration_ms: Date.now() - operationStart },
+          { beers_queued: beersQueued, skip_reason: skipReason, dry_run: dryRun, duration_ms: Date.now() - operationStart },
           adminSecretHash,
           {
             statusCode: result.status,
-            outcome: result.status === 200 ? 'success' : 'failed',
+            outcome: dryRun ? 'attempted' : (result.status === 200 ? 'success' : 'failed'),
             succeededCount: beersQueued,
             failureReason: result.status === 200 ? undefined : extractErrorMessage(body),
           }
         ));
         console.log(`[admin] enrich_trigger completed: beersQueued=${beersQueued}, skipReason=${skipReason || 'none'}, durationMs=${Date.now() - operationStart}, requestId=${authedContext.requestId}`);
-        return result;
+        return withHandlerResponseHeaders(result);
       }
 
       // Route: POST /admin/cleanup/trigger
@@ -812,7 +815,7 @@ export default {
 
         console.log(`[admin] cleanup_trigger completed: beersQueued=${beersQueued}, mode=${mode}, durationMs=${Date.now() - operationStart}, requestId=${authedContext.requestId}`);
 
-        return result;
+        return withHandlerResponseHeaders(result);
       }
 
       // Admin route not found
@@ -847,13 +850,12 @@ export default {
     await handleScheduledEnrichment(env, ctx);
   },
 
-  // Queue consumer: Route to appropriate handler based on queue name
-  //
-  // Cast safety: wrangler.jsonc binds each queue name to a specific message type.
-  // The Cloudflare Workers runtime guarantees that batch.queue matches the producer's
-  // type, so these casts from the union type to the specific message type are safe.
+  // Queue consumer: Route to appropriate handler based on queue name.
+  // Primary queue bodies are validated per message (validatedBatch): a
+  // malformed one is logged and acked alone instead of failing its batch.
+  // The DLQ consumers store whatever body arrived, so they keep the cast.
   async queue(
-    batch: MessageBatch<EnrichmentMessage | CleanupMessage>,
+    batch: MessageBatch<unknown>,
     env: Env,
     _ctx: ExecutionContext
   ): Promise<void> {
@@ -864,11 +866,9 @@ export default {
       // Safe: wrangler.jsonc binds this queue to EnrichmentMessage producers
       await handleDlqBatch(batch as MessageBatch<EnrichmentMessage>, env, requestId);
     } else if (batch.queue === 'beer-enrichment') {
-      // Safe: wrangler.jsonc binds this queue to EnrichmentMessage producers
-      await handleEnrichmentBatch(batch as MessageBatch<EnrichmentMessage>, env);
+      await handleEnrichmentBatch(validatedBatch(batch, toEnrichmentMessage, requestId), env);
     } else if (batch.queue === 'description-cleanup') {
-      // Safe: wrangler.jsonc binds this queue to CleanupMessage producers
-      await handleCleanupBatch(batch as MessageBatch<CleanupMessage>, env);
+      await handleCleanupBatch(validatedBatch(batch, toCleanupMessage, requestId), env);
     } else if (batch.queue === 'description-cleanup-dlq') {
       // Safe: wrangler.jsonc binds this queue to CleanupMessage producers
       await handleCleanupDlqBatch(batch as MessageBatch<CleanupMessage>, env, requestId);

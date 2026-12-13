@@ -23,6 +23,7 @@ export type HostedBenchmark = Readonly<{
     expectedRatios: RatioFigures;
     retention: Readonly<{ served: string; refused: string }>;
     ratios: Readonly<{ served: string; refused: string }>;
+    breakdown: Readonly<{ served: string; refused: string }>;
   }>[];
 }>;
 
@@ -47,6 +48,11 @@ const ratiosBatch = (fixture: UsageReportFixture, rowBudget: number): string => 
   return `${inline(USAGE_BUDGETED_REPORT_SQL.count, params)}; ${inline(USAGE_BUDGETED_REPORT_SQL.ratios.report, params)};`;
 };
 
+const breakdownBatch = (fixture: UsageReportFixture, rowBudget: number): string => {
+  const params = [fixture.from, fixture.to, rowBudget];
+  return `${inline(USAGE_BUDGETED_REPORT_SQL.count, params)}; ${inline(USAGE_BUDGETED_REPORT_SQL.breakdown.report, params)};`;
+};
+
 export const hostedBenchmark = (): HostedBenchmark => ({
   seeds: USAGE_REPORT_FIXTURES.flatMap((fixture) =>
     fixture.seed.map((sql, i) => ({ file: `seed-${fixture.name}-${i + 1}.sql`, sql: `${oneLine(sql)};\n` }))),
@@ -61,6 +67,10 @@ export const hostedBenchmark = (): HostedBenchmark => ({
     retention: {
       served: retentionBatch(fixture, USAGE_REPORT_ROW_BUDGET),
       refused: retentionBatch(fixture, USAGE_REPORT_ROW_BUDGET - 1),
+    },
+    breakdown: {
+      served: breakdownBatch(fixture, USAGE_REPORT_ROW_BUDGET),
+      refused: breakdownBatch(fixture, USAGE_REPORT_ROW_BUDGET - 1),
     },
   })),
 });

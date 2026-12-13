@@ -9,7 +9,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { applyD1Migrations, env } from 'cloudflare:test';
 import { readUsageReport, type UsageReportView } from '../../src/handlers/reports';
-import { USAGE_REPORT_FIELDS } from '../../src/db/usage-report';
+import { readBreakdownReport, USAGE_REPORT_FIELDS } from '../../src/db/usage-report';
 
 const A = 'aaaaaaaa-0000-4000-8000-000000000001';
 const B = 'bbbbbbbb-0000-4000-8000-000000000002';
@@ -177,6 +177,40 @@ describe('readUsageReport (real D1)', () => {
         { day: DAY_2, dimension: 'app_version', value: '2.5.0', active_installs: 2 },
         { day: DAY_2, dimension: 'os_major', value: '26', active_installs: 2 },
       ]);
+    });
+
+    it('serves a range holding exactly the row budget', async () => {
+      await seed();
+
+      const result = await readUsageReport(env.DB, { ok: true, view: 'breakdown', from: DAY_1, to: DAY_2, today: TODAY }, USAGE.length);
+
+      expect(result).toMatchObject({ ok: true });
+      expect(result.ok && result.rows).toHaveLength(9);
+    });
+
+    it('refuses a range holding one row more than the row budget', async () => {
+      await seed();
+
+      expect(await readUsageReport(env.DB, { ok: true, view: 'breakdown', from: DAY_1, to: DAY_2, today: TODAY }, USAGE.length - 1))
+        .toMatchObject({ ok: false, reason: 'over_budget' });
+    });
+
+    it('counts only the rows inside the range against the budget', async () => {
+      await seed();
+      const dayOneRows = USAGE.filter(([day]) => day === DAY_1).length;
+
+      expect(await readUsageReport(env.DB, { ok: true, view: 'breakdown', from: DAY_1, to: DAY_1, today: TODAY }, dayOneRows))
+        .toMatchObject({ ok: true });
+    });
+
+    it('does no report work when it refuses: the report reads only what the count read', async () => {
+      await seed();
+
+      const result = await readBreakdownReport(env.DB, { from: DAY_1, to: DAY_2, today: TODAY }, 2);
+
+      expect(result.ok).toBe(false);
+      expect(result.rowsRead.count).toBe(3);
+      expect(result.rowsRead.report).toBe(result.rowsRead.count);
     });
   });
 

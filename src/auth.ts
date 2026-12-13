@@ -3,6 +3,7 @@
 // ============================================================================
 
 import type { Env, RequestContext } from './types';
+import { MAX_USER_AGENT_LENGTH } from './constants';
 
 /**
  * Timing-safe string comparison to prevent timing attacks on API key validation.
@@ -210,6 +211,6 @@ export function createRequestContext(request: Request): RequestContext {
     clientIdentifier: getClientIdentifier(request),
     apiKeyHash: null,
     clientIp: getClientIp(request),
-    userAgent: request.headers.get('User-Agent'),
+    userAgent: request.headers.get('User-Agent')?.slice(0, MAX_USER_AGENT_LENGTH) ?? null,
   };
 }

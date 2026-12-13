@@ -89,6 +89,12 @@ export const AUDIT_REAP_LIMIT = 10_000;
  */
 export const ADMIN_AUDIT_MAX_TARGET_IDS = 100;
 
+/** Longest User-Agent kept on a request context, and so stored in audit_log. */
+export const MAX_USER_AGENT_LENGTH = 256;
+
+/** Longest GET /admin/dlq cursor accepted; the cursors it issues are under 80. */
+export const MAX_DLQ_CURSOR_LENGTH = 256;
+
 /**
  * Maximum rate_limits rows deleted per reaper invocation. Bounded so a
  * single cron tick cannot blow the D1 time budget (mirrors AUDIT_REAP_LIMIT
@@ -350,21 +356,22 @@ export const DEFAULT_EXA_DAILY_LIMIT = 50;
 
 /**
  * Matches `max_retries` for both the `beer-enrichment-dlq` and
- * `description-cleanup-dlq` consumers in wrangler.jsonc (verified in sync as
- * of 2026-09-01: both are set to 3 -- re-check this constant if either
- * changes).
- *
+ * `description-cleanup-dlq` consumers in wrangler.jsonc (test/queue-config.test.ts
+ * fails if either changes).
+ */
+export const DLQ_CONSUMER_MAX_RETRIES = 3;
+
+/**
  * The DLQ consumers have finite retries but no further dead-letter
  * destination, so a message that exhausts retries here was previously
- * discarded silently. `message.attempts` reflects how many delivery
- * attempts this message has had, including the current one; once it
- * reaches this ceiling, retrying again is what the platform would drop
- * anyway, so the terminal-attempt failure path logs loudly (for Tail
- * Worker alerting, which already keys off console.error -- see
- * src/index.ts) and acks rather than retrying into a loop the platform
- * will silently end regardless.
+ * discarded silently. `message.attempts` starts at 1 and counts the current
+ * delivery; Cloudflare Queues delivers once and then retries up to
+ * `max_retries` times, so the final attempt is `max_retries + 1`. On that
+ * attempt the terminal failure path logs loudly (for Tail Worker alerting,
+ * which already keys off console.error -- see src/index.ts) and acks rather
+ * than retrying into a loop the platform will silently end regardless.
  */
-export const MAX_DLQ_CONSUMER_ATTEMPTS = 3;
+export const MAX_DLQ_CONSUMER_ATTEMPTS = DLQ_CONSUMER_MAX_RETRIES + 1;
 
 /**
  * Age at which the cron returns a DLQ replay claim ('replaying') to pending.

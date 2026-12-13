@@ -93,6 +93,33 @@ export function validateCleanupTriggerRequest(body: unknown): CleanupTriggerVali
 // Helper Functions
 // ============================================================================
 
+function cooldownResponse(
+  lastRun: number,
+  now: number,
+  headers: Record<string, string>,
+  requestId: string
+): Response {
+  const retryAfter = Math.max(1, Math.ceil((CLEANUP_TRIGGER_CONSTANTS.COOLDOWN_MS - (now - lastRun)) / 1000));
+  // Manual response to put retry_after_seconds inside error object
+  // (errorResponse() puts extra fields at root level due to design limitation)
+  return Response.json({
+    success: false,
+    error: {
+      message: 'Another cleanup trigger operation is in progress. Please wait.',
+      code: 'OPERATION_IN_PROGRESS',
+      retry_after_seconds: retryAfter,
+    },
+    requestId,
+  }, { status: 429, headers: { ...headers, 'Retry-After': String(retryAfter) } });
+}
+
+async function readLastRun(db: D1Database): Promise<number | null> {
+  const current = await db.prepare(
+    `SELECT CAST(value AS INTEGER) as last_run FROM system_state WHERE key = ?`
+  ).bind(CLEANUP_TRIGGER_CONSTANTS.COOLDOWN_KEY).first<{ last_run: number }>();
+  return current?.last_run ?? null;
+}
+
 /**
  * Check cooldown and return error response if within window.
  * Returns null if cooldown check passes.
@@ -103,44 +130,31 @@ async function checkCooldown(
   requestId: string
 ): Promise<Response | null> {
   const now = Date.now();
-  const { COOLDOWN_MS, COOLDOWN_KEY } = CLEANUP_TRIGGER_CONSTANTS;
-
-  const current = await db.prepare(
-    `SELECT CAST(value AS INTEGER) as last_run FROM system_state WHERE key = ?`
-  ).bind(COOLDOWN_KEY).first<{ last_run: number }>();
-
-  if (current && (now - current.last_run) < COOLDOWN_MS) {
-    const retryAfter = Math.ceil((COOLDOWN_MS - (now - current.last_run)) / 1000);
-    // Manual response to put retry_after_seconds inside error object
-    // (errorResponse() puts extra fields at root level due to design limitation)
-    return Response.json({
-      success: false,
-      error: {
-        message: 'Another cleanup trigger operation is in progress. Please wait.',
-        code: 'OPERATION_IN_PROGRESS',
-        retry_after_seconds: retryAfter,
-      },
-      requestId,
-    }, { status: 429, headers });
+  const lastRun = await readLastRun(db);
+  if (lastRun === null || (now - lastRun) >= CLEANUP_TRIGGER_CONSTANTS.COOLDOWN_MS) {
+    return null;
   }
-
-  return null;
+  return cooldownResponse(lastRun, now, headers, requestId);
 }
 
-/**
- * Update cooldown timestamp atomically.
- */
-async function updateCooldown(db: D1Database): Promise<void> {
+async function claimCooldown(
+  db: D1Database,
+  headers: Record<string, string>,
+  requestId: string
+): Promise<Response | null> {
   const now = Date.now();
-  const { COOLDOWN_KEY } = CLEANUP_TRIGGER_CONSTANTS;
-
-  await db.prepare(`
+  const { COOLDOWN_MS, COOLDOWN_KEY } = CLEANUP_TRIGGER_CONSTANTS;
+  const claim = await db.prepare(`
     INSERT INTO system_state (key, value, updated_at)
     VALUES (?, ?, ?)
     ON CONFLICT(key) DO UPDATE SET
       value = excluded.value,
       updated_at = excluded.updated_at
-  `).bind(COOLDOWN_KEY, String(now), now).run();
+    WHERE CAST(system_state.value AS INTEGER) <= ?
+    RETURNING value
+  `).bind(COOLDOWN_KEY, String(now), now, now - COOLDOWN_MS).first<{ value: string }>();
+  if (claim !== null) return null;
+  return cooldownResponse((await readLastRun(db)) ?? now, now, headers, requestId);
 }
 
 /**
@@ -352,6 +366,9 @@ export async function handleCleanupTrigger(
       return Response.json({ success: true, data, requestId: reqCtx.requestId }, { headers });
     }
 
+    const claimError = await claimCooldown(env.DB, headers, reqCtx.requestId);
+    if (claimError) return claimError;
+
     // 9. Compute hashes for all beers
     const beersWithHashes: readonly BeerWithHash[] = await Promise.all(
       beers.map(async (beer) => ({
@@ -410,9 +427,6 @@ export async function handleCleanupTrigger(
         { requestId: reqCtx.requestId, headers, status: 503 }
       );
     }
-
-    // 11. Update cooldown timestamp
-    await updateCooldown(env.DB);
 
     // 13. Build and return response
     const data: TriggerCleanupData = {

@@ -310,20 +310,35 @@ All admin endpoints require the admin API key.
 
 Manually trigger enrichment processing for beers missing ABV.
 
-**Query Parameters:**
-- `limit` (optional) - Max beers to process (default: 50)
+**JSON Body (all optional):**
+- `limit` - Max beers to queue, 1-100 (default: 50)
+- `exclude_failures` - Skip beers with a pending DLQ entry (default: false)
+- `dry_run` - Run the quota checks and selection, report the number of beers
+  that would be queued in `beers_queued`, and change nothing: no row is
+  claimed or marked skipped and nothing is sent. The audit log records it as
+  `attempted` (default: false)
 
 **Response:**
 ```json
 {
-  "queued": 25,
-  "message": "Queued 25 beers for enrichment"
+  "success": true,
+  "requestId": "...",
+  "data": {
+    "beers_queued": 25,
+    "quota": {
+      "daily": { "used": 12, "limit": 500, "remaining": 488 },
+      "monthly": { "used": 42, "limit": 2000, "remaining": 1958 }
+    },
+    "enabled": true,
+    "filters": { "exclude_failures": false },
+    "dry_run": false
+  }
 }
 ```
 
 ### POST /admin/cleanup/trigger
 
-Trigger description cleanup. One run every 5 minutes (dry runs are exempt).
+Trigger description cleanup. One run every 5 minutes (dry runs are exempt). A run claims the window in one conditional `system_state` write just before it queues anything, so concurrent triggers cannot both run; a preview, a dry run, or a run that finds nothing to clean does not start it. A refused run gets 429 `OPERATION_IN_PROGRESS` with a `Retry-After` header and `error.retry_after_seconds`.
 
 **JSON Body:**
 - `mode` (required) - `missing`: beers never cleaned and not yet queued. `all`: beers whose cleaned text came from legacy cleanup or an older `CLEANUP_VERSION`. Their current cleaned text keeps being served until the re-clean rewrites it.

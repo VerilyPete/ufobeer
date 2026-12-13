@@ -104,6 +104,7 @@ describe('enrichment trigger batch size (real D1)', () => {
       },
       enabled: true,
       filters: { exclude_failures: false },
+      dry_run: false,
     });
   });
 

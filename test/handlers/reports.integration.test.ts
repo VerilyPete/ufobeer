@@ -206,8 +206,8 @@ describe('GET /reports/usage', () => {
   });
 
   describe('row budget', () => {
-    const BUDGETED_VIEWS = ['retention', 'ratios'] as const;
-    const UNBUDGETED_VIEWS = ['daily', 'events', 'adoption', 'breakdown'] as const;
+    const BUDGETED_VIEWS = ['retention', 'ratios', 'breakdown'] as const;
+    const UNBUDGETED_VIEWS = ['daily', 'events', 'adoption'] as const;
 
     // One more usage_daily row than USAGE_REPORT_ROW_BUDGET (50,000), all received yesterday.
     const seedOverBudget = () => env.DB.prepare(`
