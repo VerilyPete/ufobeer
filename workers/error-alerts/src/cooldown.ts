@@ -123,9 +123,9 @@ export async function checkCooldown(
   now: number = Date.now(),
 ): Promise<CooldownResult> {
   const storedKey = storageKey(key);
-  const local = isolateState.get(key);
   const stored = await readStoredEntry(store, storedKey);
   const readFailed = stored === STORE_UNAVAILABLE;
+  const local = isolateState.get(key);
   const lastSent = latestSend([readFailed ? null : stored, local]);
 
   if (lastSent !== null && now - lastSent < COOLDOWN_MS) {
