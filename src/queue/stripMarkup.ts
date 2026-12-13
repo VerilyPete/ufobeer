@@ -42,39 +42,50 @@ function skipWhile(text: string, from: number, matches: (character: string) => b
   return index;
 }
 
-function endOfAttributeValue(text: string, from: number): number | undefined {
+type Step = { readonly ok: boolean; readonly at: number };
+
+type CheckedText = { reach: number };
+
+function endOfAttributeValue(text: string, from: number): Step {
   const character = text.charAt(from);
   if (isQuote(character)) {
     const close = text.indexOf(character, from + 1);
-    return close === -1 ? undefined : close + 1;
+    return close === -1 ? { ok: false, at: text.length } : { ok: true, at: close + 1 };
   }
   const end = skipWhile(text, from, (next) => UNQUOTED_VALUE_CHARACTER.test(next) && !isQuoteStandIn(next));
-  return end === from ? undefined : end;
+  return { ok: end > from, at: end };
 }
 
-function endOfAttribute(text: string, from: number): number | undefined {
-  if (!ATTRIBUTE_NAME_START.test(text.charAt(from))) return undefined;
+function endOfAttribute(text: string, from: number): Step {
+  if (!ATTRIBUTE_NAME_START.test(text.charAt(from))) return { ok: false, at: from };
   const afterName = skipWhile(text, from + 1, (next) => ATTRIBUTE_NAME_CHARACTER.test(next));
   const equals = skipWhile(text, afterName, isWhitespace);
-  if (text.charAt(equals) !== '=') return undefined;
+  if (text.charAt(equals) !== '=') return { ok: false, at: equals };
   return endOfAttributeValue(text, skipWhile(text, equals + 1, isWhitespace));
 }
 
-function endOfWellFormedTag(text: string, from: number): number | undefined {
+function endOfWellFormedTag(text: string, from: number): Step {
   let index = from;
   while (index < text.length) {
     const next = skipWhile(text, index, isWhitespace);
-    if (text.charAt(next) === '>') return next + 1;
-    if (text.startsWith('/>', next)) return next + 2;
-    if (next === index) return undefined;
-    const afterAttribute = endOfAttribute(text, next);
-    if (afterAttribute === undefined) return undefined;
-    index = afterAttribute;
+    if (text.charAt(next) === '>') return { ok: true, at: next + 1 };
+    if (text.startsWith('/>', next)) return { ok: true, at: next + 2 };
+    if (next === index) return { ok: false, at: next };
+    const attribute = endOfAttribute(text, next);
+    if (!attribute.ok) return attribute;
+    index = attribute.at;
   }
-  return undefined;
+  return { ok: false, at: index };
 }
 
-function endOfTag(text: string, from: number): number {
+function endAfterAmbiguousValue(text: string, valueEnd: number, fallback: number, checked: CheckedText): number {
+  if (valueEnd < checked.reach) return fallback;
+  const step = endOfWellFormedTag(text, valueEnd);
+  checked.reach = step.at;
+  return step.ok ? step.at : fallback;
+}
+
+function endOfTag(text: string, from: number, checked: CheckedText): number {
   let afterEquals = false;
   for (let index = from; index < text.length; index += 1) {
     const character = text.charAt(index);
@@ -84,7 +95,7 @@ function endOfTag(text: string, from: number): number {
       const close = text.indexOf(character, index + 1);
       if (close !== -1) {
         const greater = text.slice(index + 1, close).indexOf('>');
-        if (greater !== -1) return endOfWellFormedTag(text, close + 1) ?? index + greater + 2;
+        if (greater !== -1) return endAfterAmbiguousValue(text, close + 1, index + greater + 2, checked);
         index = close;
         afterEquals = false;
         continue;
@@ -104,15 +115,15 @@ function endOfBogusMarkup(text: string, from: number): number | undefined {
   return undefined;
 }
 
-function endOfMarkup(text: string, from: number): number | undefined {
+function endOfMarkup(text: string, from: number, checked: CheckedText): number | undefined {
   if (text.startsWith('!--', from)) return endOfComment(text, from);
   if (OPENER_PUNCTUATION.has(text.charAt(from)) && !LETTER.test(text.charAt(from + 1))) return endOfBogusMarkup(text, from);
-  return MARKUP_START.test(text.charAt(from)) ? endOfTag(text, from) : undefined;
+  return MARKUP_START.test(text.charAt(from)) ? endOfTag(text, from, checked) : undefined;
 }
 
-function consumeMarkup(text: string, afterOpen: number, kept: string[]): number {
+function consumeMarkup(text: string, afterOpen: number, kept: string[], checked: CheckedText): number {
   let from = afterOpen;
-  for (let end = endOfMarkup(text, from); end !== undefined; end = endOfMarkup(text, from)) {
+  for (let end = endOfMarkup(text, from, checked); end !== undefined; end = endOfMarkup(text, from, checked)) {
     if (BLOCK_TAGS.has(tagName(text, from))) kept.push(' ');
     if (kept.at(-1) !== '<') return end;
     kept.pop();
@@ -136,6 +147,7 @@ function consumeMarkup(text: string, afterOpen: number, kept: string[]): number 
  */
 export function stripMarkup(text: string): string {
   const kept: string[] = [];
+  const checked: CheckedText = { reach: 0 };
   let position = 0;
   while (position < text.length) {
     const open = text.indexOf('<', position);
@@ -144,7 +156,7 @@ export function stripMarkup(text: string): string {
       break;
     }
     if (open > position) kept.push(text.slice(position, open));
-    position = consumeMarkup(text, open + 1, kept);
+    position = consumeMarkup(text, open + 1, kept, checked);
   }
   return kept.join('');
 }
