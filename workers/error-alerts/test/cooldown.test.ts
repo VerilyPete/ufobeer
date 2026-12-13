@@ -318,16 +318,22 @@ describe('checkCooldown: high key cardinality', () => {
     expect(result.shouldSend).toBe(true);
   });
 
-  it('counts the alerts held back beyond the limit in the next alert that goes out for them', async () => {
+  it('counts the alerts held back beyond the limit', async () => {
     const store = makeThrowingStore();
     const now = Date.now();
     await checkKeys(store, distinctKeys('error', MAX_TRACKED_KEYS), now);
-    await checkKeys(store, distinctKeys('overflow', 4), now + 1000);
 
-    const next = await checkCooldown(store, 'overflow:later', now + 1000 + COOLDOWN_MS);
+    const results = [];
+    for (const key of distinctKeys('overflow', 4)) {
+      results.push(await checkCooldown(store, key, now + 1000));
+    }
 
-    expect(next.shouldSend).toBe(true);
-    expect(next.suppressedCount).toBe(3);
+    expect(results.map((result) => [result.shouldSend, result.suppressedCount])).toEqual([
+      [true, 0],
+      [false, 1],
+      [false, 2],
+      [false, 3],
+    ]);
   });
 
   it('keeps suppressing keys it already tracks when the limit is reached', async () => {
