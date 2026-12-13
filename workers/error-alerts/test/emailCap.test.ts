@@ -487,6 +487,26 @@ describe('reserveEmailSlot: sends made while KV failed reach the recovered windo
     expect(results).toEqual([true, true, true, false, false, false, false, false]);
   });
 
+  it('stores the sends made during the outage with the next reservation KV accepts', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const isolateA = await loadIsolate();
+    const isolateB = await loadIsolate();
+    const store = makeModalStore();
+    const reserve = reserverFor(store);
+
+    const results = [
+      await reserve(isolateA, 0, HEALTHY),
+      await reserve(isolateA, 1, READ_FAILS),
+      await reserve(isolateA, 2, HEALTHY),
+    ];
+    const stored = storedWindow(store);
+    const inB = await reserve(isolateB, 3, HEALTHY);
+
+    expect(results).toEqual([true, true, true]);
+    expect(stored).toEqual({ windowStart: 0, count: MAX_EMAILS_PER_WINDOW });
+    expect(inB).toBe(false);
+  });
+
   it('stores the sends made during the outage in the window KV holds', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const isolate = await loadIsolate();
@@ -653,20 +673,40 @@ function pick<T>(random: () => number, items: ReadonlyArray<T>): T {
   return item;
 }
 
-const PROPERTY_MODES: ReadonlyArray<SharedStoreMode> = [
-  HEALTHY,
-  HEALTHY,
-  READ_FAILS,
-  WRITE_FAILS,
-  { readFails: true, writeFails: true },
+const PROPERTY_MODES: ReadonlyArray<SharedStoreMode> = [HEALTHY, HEALTHY, READ_FAILS, WRITE_FAILS, KV_DOWN];
+
+const INJECTED_VALUES: ReadonlyArray<(at: number) => string> = [
+  (at) => JSON.stringify({ windowStart: at - COOLDOWN_MS / 2, count: MAX_EMAILS_PER_WINDOW }),
+  (at) => JSON.stringify({ windowStart: at - COOLDOWN_MS / 2, count: 1 }),
+  (at) => JSON.stringify({ windowStart: at - COOLDOWN_MS + 1, count: 2 }),
+  (at) => JSON.stringify({ windowStart: at + SECOND, count: 2 }),
+  (at) => JSON.stringify({ windowStart: at + COOLDOWN_MS / 2, count: MAX_EMAILS_PER_WINDOW }),
+  () => JSON.stringify({ windowStart: 9_000_000, count: MAX_EMAILS_PER_WINDOW }),
+  () => JSON.stringify({ windowStart: 9_000_000, count: 2 }),
+  (at) => JSON.stringify({ windowStart: at - SECOND, count: -2 }),
+  (at) => JSON.stringify({ windowStart: at - SECOND, count: 1.5 }),
+  (at) => JSON.stringify({ windowStart: at - SECOND, count: 2.5 }),
+  (at) => JSON.stringify({ windowStart: at - SECOND, count: 1_000_000_000 }),
+  (at) => `{"windowStart":${at - SECOND},"count":1e999}`,
+  () => '{"windowStart":-1e999,"count":3}',
+  () => '{"windowStart":1e999,"count":3}',
+  () => '{"windowStart":1e999,"count":1}',
+  () => '{"windowStart":"0","count":3}',
+  () => 'not json',
 ];
 
-type CapStep = { readonly isolate: number; readonly at: number; readonly mode: SharedStoreMode };
+type CapStep = {
+  readonly isolate: number;
+  readonly at: number;
+  readonly mode: SharedStoreMode;
+  readonly injected: string | null;
+};
 
 type CapShape = {
   readonly length: number;
   readonly isolates: number;
   readonly gaps: ReadonlyArray<number>;
+  readonly injectionChance: number;
 };
 
 function generateCapSteps(seed: number, shape: CapShape): ReadonlyArray<CapStep> {
@@ -675,38 +715,171 @@ function generateCapSteps(seed: number, shape: CapShape): ReadonlyArray<CapStep>
     const previous = steps[steps.length - 1];
     const at = previous === undefined ? 0 : previous.at + pick(random, shape.gaps);
     const isolate = Math.floor(random() * shape.isolates);
-    return [...steps, { isolate, at, mode: pick(random, PROPERTY_MODES) }];
+    const mode = pick(random, PROPERTY_MODES);
+    const injected = random() < shape.injectionChance ? pick(random, INJECTED_VALUES)(at) : null;
+    return [...steps, { isolate, at, mode, injected }];
   }, []);
 }
 
-type CapWindow = { readonly windowStart: number; readonly count: number };
+type MainWindow = { readonly windowStart: number; readonly count: number };
 
-function isOpenAt(window: CapWindow | undefined, at: number): window is CapWindow {
-  return window !== undefined && at - window.windowStart < COOLDOWN_MS;
+function mainParse(raw: string | undefined): MainWindow | null {
+  if (raw === undefined) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || !('windowStart' in parsed) || !('count' in parsed)) return null;
+    const { windowStart, count } = parsed;
+    if (typeof windowStart !== 'number' || typeof count !== 'number') return null;
+    return { windowStart, count };
+  } catch {
+    return null;
+  }
 }
 
-function countedIn(window: CapWindow | undefined, at: number): CapWindow {
-  return isOpenAt(window, at) ? { windowStart: window.windowStart, count: window.count + 1 } : { windowStart: at, count: 1 };
+function mainOpenAt(window: MainWindow | null, at: number): window is MainWindow {
+  return window !== null && at - window.windowStart < COOLDOWN_MS;
 }
 
-function makeMainModel() {
-  const stored: { window: CapWindow | undefined } = { window: undefined };
-  const fallback = new Map<number, CapWindow>();
-  const exhaustedAt = (window: CapWindow | undefined, at: number): boolean =>
-    isOpenAt(window, at) && window.count >= MAX_EMAILS_PER_WINDOW;
-  const usesFallback = (step: CapStep): boolean =>
-    step.mode.readFails || (!exhaustedAt(stored.window, step.at) && step.mode.writeFails);
+function mainDeniesOn(raw: string | undefined, at: number): boolean {
+  const window = mainParse(raw);
+  return mainOpenAt(window, at) && window.count >= MAX_EMAILS_PER_WINDOW;
+}
+
+function makeMainReference(isolateCount: number) {
+  const store: { raw: string | undefined } = { raw: undefined };
+  const fallbacks = Array.from({ length: isolateCount }, (): { window: MainWindow | null } => ({ window: null }));
+  const fallbackReserve = (isolate: number, at: number): boolean => {
+    const fallback = fallbacks[isolate];
+    if (fallback === undefined) throw new Error('unknown isolate');
+    if (!mainOpenAt(fallback.window, at)) {
+      fallback.window = { windowStart: at, count: 1 };
+      return true;
+    }
+    if (fallback.window.count >= MAX_EMAILS_PER_WINDOW) return false;
+    fallback.window = { windowStart: fallback.window.windowStart, count: fallback.window.count + 1 };
+    return true;
+  };
   return {
-    denies(step: CapStep): boolean {
-      if (!step.mode.readFails && exhaustedAt(stored.window, step.at)) return true;
-      return usesFallback(step) && exhaustedAt(fallback.get(step.isolate), step.at);
+    inject(raw: string): void {
+      store.raw = raw;
     },
-    recordSend(step: CapStep): void {
-      if (usesFallback(step)) {
-        fallback.set(step.isolate, countedIn(fallback.get(step.isolate), step.at));
-        return;
+    reserve(step: CapStep): boolean {
+      if (step.mode.readFails) return fallbackReserve(step.isolate, step.at);
+      const window = mainParse(store.raw);
+      if (!mainOpenAt(window, step.at)) {
+        if (step.mode.writeFails) return fallbackReserve(step.isolate, step.at);
+        store.raw = JSON.stringify({ windowStart: step.at, count: 1 });
+        return true;
       }
-      stored.window = countedIn(stored.window, step.at);
+      if (window.count >= MAX_EMAILS_PER_WINDOW) return false;
+      if (step.mode.writeFails) return fallbackReserve(step.isolate, step.at);
+      store.raw = JSON.stringify({ windowStart: window.windowStart, count: window.count + 1 });
+      return true;
+    },
+  };
+}
+
+function claimedSends(raw: string, at: number): number {
+  const window = mainParse(raw);
+  if (!mainOpenAt(window, at)) return 0;
+  if (window.count >= MAX_EMAILS_PER_WINDOW) return MAX_EMAILS_PER_WINDOW;
+  if (!Number.isFinite(window.count) || window.count < 0) return 0;
+  return Math.floor(window.count);
+}
+
+function makeRecordingStore(): EmailCapStore & {
+  mode: SharedStoreMode;
+  readonly data: Map<string, string>;
+  readonly puts: string[];
+} {
+  const data = new Map<string, string>();
+  const puts: string[] = [];
+  return {
+    data,
+    puts,
+    mode: HEALTHY,
+    async get(key: string) {
+      if (this.mode.readFails) throw new Error('KV unavailable');
+      return data.get(key) ?? null;
+    },
+    async put(key: string, value: string) {
+      if (this.mode.writeFails) throw new Error('KV PUT failed: 429 Too Many Requests');
+      puts.push(value);
+      data.set(key, value);
+    },
+  };
+}
+
+type WindowRead = { readonly count: number; readonly step: number };
+
+type WindowHeld = { readonly from: number; readonly reads: ReadonlyArray<WindowRead> };
+
+type WindowOrigin = { readonly appearedAt: number; readonly claimed: number };
+
+type RealSend = { readonly at: number; readonly step: number };
+
+function makeCandidateLedger(isolateCount: number) {
+  const sends: RealSend[] = [];
+  const storedAtStep = new Map<number, number>();
+  const held = Array.from({ length: isolateCount }, () => new Map<number, WindowHeld>());
+  const windowOrigins = new Map<number, WindowOrigin>();
+  const appear = (raw: string, at: number, claimed: number): void => {
+    const window = mainParse(raw);
+    if (window === null) return;
+    const known = windowOrigins.get(window.windowStart);
+    windowOrigins.set(window.windowStart, {
+      appearedAt: known?.appearedAt ?? at,
+      claimed: Math.max(known?.claimed ?? 0, claimed),
+    });
+  };
+  const recentSends = (at: number): ReadonlyArray<RealSend> => sends.filter((send) => at - send.at < COOLDOWN_MS);
+  const notHeldBy = (send: RealSend, read: WindowRead): boolean =>
+    send.step >= read.step || (storedAtStep.get(send.step) ?? read.step) >= read.step;
+  return {
+    inject(raw: string, at: number): void {
+      appear(raw, at, claimedSends(raw, at));
+    },
+    read(options: { readonly isolate: number; readonly raw: string | undefined; readonly at: number; readonly step: number }): void {
+      const window = mainParse(options.raw);
+      const windows = held[options.isolate];
+      if (windows === undefined || options.raw === undefined || window === null) return;
+      const count = claimedSends(options.raw, options.at);
+      if (count === 0) return;
+      const known = windows.get(window.windowStart);
+      windows.set(window.windowStart, {
+        from: known?.from ?? Math.min(window.windowStart, options.at),
+        reads: [...(known?.reads ?? []), { count, step: options.step }],
+      });
+    },
+    stored(raw: string, at: number, step: number): void {
+      appear(raw, at, 0);
+      const window = mainParse(raw);
+      if (window === null) return;
+      sends
+        .filter((send) => !storedAtStep.has(send.step) && send.at >= window.windowStart)
+        .forEach((send) => storedAtStep.set(send.step, step));
+    },
+    send(at: number, step: number): void {
+      sends.push({ at, step });
+    },
+    fullWindowBehind(isolate: number, at: number): boolean {
+      const recent = recentSends(at);
+      if (recent.length >= MAX_EMAILS_PER_WINDOW) return true;
+      return [...(held[isolate] ?? new Map<number, WindowHeld>()).values()]
+        .filter((window) => at - window.from < COOLDOWN_MS)
+        .some((window) =>
+          window.reads.some(
+            (read) => read.count + recent.filter((send) => notHeldBy(send, read)).length >= MAX_EMAILS_PER_WINDOW,
+          ),
+        );
+    },
+    storesNoMoreThanWentOut(raw: string): boolean {
+      const window = mainParse(raw);
+      if (window === null || !Number.isFinite(window.windowStart)) return true;
+      const origin = windowOrigins.get(window.windowStart);
+      if (origin === undefined) return false;
+      const from = Math.min(window.windowStart, origin.appearedAt);
+      return window.count <= origin.claimed + sends.filter((send) => send.at >= from).length;
     },
   };
 }
@@ -716,27 +889,39 @@ type CapViolation = { readonly seed: number; readonly step: number; readonly rul
 async function runCapSequence(seed: number, steps: ReadonlyArray<CapStep>, isolateCount: number) {
   const isolates = [];
   for (const _ of Array.from({ length: isolateCount })) isolates.push(await loadIsolate());
-  const store = makeModalStore();
-  const main = makeMainModel();
-  const sends: number[] = [];
+  const store = makeRecordingStore();
+  const reference = makeMainReference(isolateCount);
+  const ledger = makeCandidateLedger(isolateCount);
+  const totals = { candidate: 0, reference: 0 };
   const violations: CapViolation[] = [];
 
   for (const [index, step] of steps.entries()) {
     const isolate = isolates[step.isolate];
     if (isolate === undefined) throw new Error('unknown isolate');
-    const mainDenies = main.denies(step);
-    const recentSends = sends.filter((sentAt) => step.at - sentAt < COOLDOWN_MS).length;
+    if (step.injected !== null) {
+      store.data.set('email-cap:window', step.injected);
+      reference.inject(step.injected);
+      ledger.inject(step.injected, step.at);
+    }
+    const readable = step.mode.readFails ? undefined : store.data.get('email-cap:window');
+    if (!step.mode.readFails) ledger.read({ isolate: step.isolate, raw: readable, at: step.at, step: index });
     store.mode = step.mode;
+    store.puts.length = 0;
 
     const { allowed } = await isolate.reserveEmailSlot(store, step.at);
+    const referenceAllows = reference.reserve(step);
 
-    if (allowed && mainDenies) violations.push({ seed, step: index, rule: 'allowed where main denies' });
-    if (!allowed && recentSends < MAX_EMAILS_PER_WINDOW) {
-      violations.push({ seed, step: index, rule: 'denied with fewer than the cap sent in the last window' });
+    if (allowed) ledger.send(step.at, index);
+    for (const raw of store.puts) {
+      ledger.stored(raw, step.at, index);
+      if (!ledger.storesNoMoreThanWentOut(raw)) violations.push({ seed, step: index, rule: 'stored more sends than went out' });
     }
-    if (allowed) {
-      main.recordSend(step);
-      sends.push(step.at);
+    totals.candidate += allowed ? 1 : 0;
+    totals.reference += referenceAllows ? 1 : 0;
+    if (totals.candidate > totals.reference) violations.push({ seed, step: index, rule: 'more sends than main so far' });
+    const deniedOnStoredFullWindow = !step.mode.readFails && mainDeniesOn(readable, step.at);
+    if (!allowed && !deniedOnStoredFullWindow && !ledger.fullWindowBehind(step.isolate, step.at)) {
+      violations.push({ seed, step: index, rule: 'denied without the cap sent in the last window' });
     }
   }
   return violations;
@@ -751,27 +936,29 @@ async function capViolations(options: { readonly seeds: number; readonly shape: 
   return violations;
 }
 
-describe('reserveEmailSlot: decisions against a reference model over generated sequences', () => {
-  it('never allows where main would deny and never denies without a full window of sends', async () => {
+describe('reserveEmailSlot: cumulative sends against a model of main over generated sequences', () => {
+  it('never sends more than main so far and never denies without a full window of sends', async () => {
     const violations = await capViolations({
       seeds: 3000,
       shape: {
         length: 16,
         isolates: 3,
         gaps: [0, 1, SECOND, SECOND, 20 * SECOND, COOLDOWN_MS / 3, COOLDOWN_MS / 2, COOLDOWN_MS - 1, COOLDOWN_MS, COOLDOWN_MS + 1],
+        injectionChance: 0.1,
       },
     });
 
     expect(violations.slice(0, 5)).toEqual([]);
   }, 60_000);
 
-  it('keeps both bounds when two isolates reserve densely around window boundaries', async () => {
+  it('keeps both rules when two isolates reserve densely around window boundaries', async () => {
     const violations = await capViolations({
       seeds: 3000,
       shape: {
         length: 20,
         isolates: 2,
         gaps: [0, 1, SECOND, SECOND, 10 * SECOND, 10 * SECOND, COOLDOWN_MS / 4, COOLDOWN_MS / 2, COOLDOWN_MS - 1, COOLDOWN_MS],
+        injectionChance: 0.1,
       },
     });
 
