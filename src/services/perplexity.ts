@@ -123,6 +123,7 @@ export async function fetchAbvFromPerplexity(
   try {
     const response = await fetch('https://api.perplexity.ai/v1/sonar', {
       method: 'POST',
+      redirect: 'manual',
       signal: AbortSignal.timeout(PERPLEXITY_TIMEOUT_MS),
       headers: {
         'Authorization': `Bearer ${env.PERPLEXITY_API_KEY}`,

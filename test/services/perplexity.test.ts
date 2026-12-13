@@ -573,6 +573,7 @@ describe('fetchAbvFromPerplexity', () => {
         'https://api.perplexity.ai/v1/sonar',
         {
           method: 'POST',
+          redirect: 'manual',
           signal: expect.any(AbortSignal),
           headers: {
             'Authorization': 'Bearer test-api-key',

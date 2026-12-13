@@ -257,6 +257,7 @@ async function fetchMergeAndCacheTaplist(
   // 2. Fetch from Flying Saucer (timeout guards against a hung upstream)
   const fsResp = await fetch(urlResult.url, {
     headers: { 'User-Agent': 'BeerSelector/1.0' },
+    redirect: 'manual',
     signal: AbortSignal.timeout(UPSTREAM_TAPLIST_TIMEOUT_MS),
   });
 
