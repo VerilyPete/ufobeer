@@ -274,4 +274,24 @@ describe('tail handler', () => {
 
 		expect(env.SEND_EMAIL.send).toHaveBeenCalledTimes(MAX_EMAILS_PER_WINDOW);
 	});
+
+	it('caps total email volume across distinct cooldown keys when KV starts rejecting writes', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const { default: worker } = await import('../src/index');
+		const data = new Map<string, string>();
+		const kv: CooldownStore = {
+			get: async (key: string) => data.get(key) ?? null,
+			put: async (key: string, value: string) => {
+				if (data.size >= 2) throw new Error('KV PUT failed: 429 Too Many Requests');
+				data.set(key, value);
+			},
+		};
+		const env = makeEnv(kv);
+
+		for (let i = 0; i < MAX_EMAILS_PER_WINDOW + 3; i++) {
+			await worker.tail([makeExceptionTrace(`BurstError${i}`)], env as unknown as Env);
+		}
+
+		expect(env.SEND_EMAIL.send).toHaveBeenCalledTimes(MAX_EMAILS_PER_WINDOW);
+	});
 });

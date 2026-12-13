@@ -122,3 +122,42 @@ describe('reserveEmailSlot: durable store failure', () => {
     expect(nextWindow.allowed).toBe(true);
   });
 });
+
+function makeWriteRejectingStore(options: { readonly allowedWrites: number }): EmailCapStore {
+  const data = new Map<string, string>();
+  const attempts: string[] = [];
+  return {
+    async get(key: string) {
+      return data.get(key) ?? null;
+    },
+    async put(key: string, value: string) {
+      attempts.push(key);
+      if (attempts.length > options.allowedWrites) {
+        throw new Error('KV PUT failed: 429 Too Many Requests');
+      }
+      data.set(key, value);
+    },
+  };
+}
+
+describe('reserveEmailSlot: store rejects writes', () => {
+  it('never allows more than MAX_EMAILS_PER_WINDOW sends in a window when writes start failing', async () => {
+    const store = makeWriteRejectingStore({ allowedWrites: 1 });
+    const now = Date.now();
+
+    const results = [];
+    for (let i = 0; i < MAX_EMAILS_PER_WINDOW + 3; i++) {
+      results.push(await reserveEmailSlot(store, now + i));
+    }
+
+    expect(results.filter((r) => r.allowed)).toHaveLength(MAX_EMAILS_PER_WINDOW);
+  });
+
+  it('marks a send whose reservation could not be stored as degraded', async () => {
+    const store = makeWriteRejectingStore({ allowedWrites: 0 });
+
+    const result = await reserveEmailSlot(store);
+
+    expect(result).toEqual({ allowed: true, degraded: true });
+  });
+});
