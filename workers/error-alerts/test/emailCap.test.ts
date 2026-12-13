@@ -358,3 +358,65 @@ describe('reserveEmailSlot: a read outage that spans a window boundary', () => {
     expect(results).toEqual([true, true, true, true, false]);
   });
 });
+
+function makeChangingWindowStore(windowAt: (read: number) => { readonly windowStart: number; readonly count: number }): EmailCapStore {
+  const reads = { count: 0 };
+  return {
+    async get() {
+      const window = windowAt(reads.count);
+      reads.count += 1;
+      return JSON.stringify(window);
+    },
+    async put() {
+      throw new Error('KV PUT failed: 429 Too Many Requests');
+    },
+  };
+}
+
+async function timeDeniedReservations(reservations: number): Promise<number> {
+  const isolate = await loadIsolate();
+  const store = makeChangingWindowStore((read) => ({ windowStart: read, count: MAX_EMAILS_PER_WINDOW }));
+  const started = performance.now();
+  for (const _ of Array.from({ length: reservations })) {
+    await isolate.reserveEmailSlot(store, 10 * SECOND);
+  }
+  return performance.now() - started;
+}
+
+describe('reserveEmailSlot: remembered stored windows', () => {
+  it('denies in time linear in the number of distinct stored windows it has read', async () => {
+    await timeDeniedReservations(50);
+
+    const base = await timeDeniedReservations(150);
+    const quadrupled = await timeDeniedReservations(600);
+
+    expect(quadrupled).toBeLessThan(base * 10 + 50);
+  });
+
+  it('remembers no more than a fixed number of stored windows', async () => {
+    const isolate = await loadIsolate();
+    const store = makeChangingWindowStore((read) => ({ windowStart: read, count: MAX_EMAILS_PER_WINDOW - read }));
+
+    const results = [];
+    for (const _ of Array.from({ length: 50 })) {
+      results.push((await isolate.reserveEmailSlot(store, 10 * SECOND)).allowed);
+    }
+
+    expect(results.some(Boolean)).toBe(false);
+    expect(isolate.rememberedWindowCountForTesting()).toBeLessThanOrEqual(isolate.MAX_REMEMBERED_WINDOWS);
+  });
+
+  it('does not hold a stored window whose start is in the future beyond one window from now', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const isolate = await loadIsolate();
+    const store = makeModalStore();
+    store.data.set('email-cap:window', JSON.stringify({ windowStart: 100 * COOLDOWN_MS, count: MAX_EMAILS_PER_WINDOW }));
+
+    const first = await isolate.reserveEmailSlot(store, 10 * SECOND);
+    store.mode = READ_FAILS;
+    const afterOneWindow = await isolate.reserveEmailSlot(store, 10 * SECOND + COOLDOWN_MS);
+
+    expect(first.allowed).toBe(false);
+    expect(afterOneWindow).toEqual({ allowed: true, degraded: true });
+  });
+});
