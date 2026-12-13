@@ -54,7 +54,7 @@ function formatTimestamp(ms: number): string {
 }
 
 function untrustedLine(text: string, limit: number): string {
-  return truncate(redact(text.replace(/[\u0000-\u001f\u007f]+/g, ' ')), limit);
+  return truncate(redact(text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')), limit);
 }
 
 function redactStrings(_key: string, value: unknown): unknown {
