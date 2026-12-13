@@ -52,7 +52,7 @@ function sanitizeForPrompt(text: string): string {
 
 export class PerplexityError extends Error {
   constructor(
-    readonly kind: 'configuration' | 'http' | 'invalid_response',
+    readonly kind: 'configuration' | 'http' | 'redirect' | 'invalid_response',
     message: string,
     readonly status?: number,
   ) {
@@ -151,6 +151,10 @@ export async function fetchAbvFromPerplexity(
         },
       }),
     });
+
+    if (response.status >= 300 && response.status < 400) {
+      throw new PerplexityError('redirect', `Perplexity API redirected with ${response.status}`, response.status);
+    }
 
     if (!response.ok) {
       await logHttpFailure(response);
