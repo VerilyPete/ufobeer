@@ -89,6 +89,12 @@ export const AUDIT_REAP_LIMIT = 10_000;
  */
 export const ADMIN_AUDIT_MAX_TARGET_IDS = 100;
 
+/** Longest User-Agent kept on a request context, and so stored in audit_log. */
+export const MAX_USER_AGENT_LENGTH = 256;
+
+/** Longest GET /admin/dlq cursor accepted; the cursors it issues are under 80. */
+export const MAX_DLQ_CURSOR_LENGTH = 256;
+
 /**
  * Maximum rate_limits rows deleted per reaper invocation. Bounded so a
  * single cron tick cannot blow the D1 time budget (mirrors AUDIT_REAP_LIMIT
