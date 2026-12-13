@@ -16,7 +16,6 @@ const ATTRIBUTE_NAME_CHARACTER = /[\w:.-]/;
 const UNQUOTED_VALUE_CHARACTER = /[^\s"'<>=`]/;
 const BLOCK_TAGS: ReadonlySet<string> = new Set(['p', 'div', 'br']);
 
-
 function tagName(text: string, from: number): string {
   const nameStart = text.charAt(from) === '/' ? from + 1 : from;
   let nameEnd = nameStart;
@@ -31,6 +30,10 @@ function endOfComment(text: string, from: number): number {
 
 function isQuote(character: string): boolean {
   return character === '"' || character === "'" || isQuoteStandIn(character);
+}
+
+function isWhitespace(character: string): boolean {
+  return WHITESPACE.test(character);
 }
 
 function skipWhile(text: string, from: number, matches: (character: string) => boolean): number {
@@ -52,15 +55,15 @@ function endOfAttributeValue(text: string, from: number): number | undefined {
 function endOfAttribute(text: string, from: number): number | undefined {
   if (!ATTRIBUTE_NAME_START.test(text.charAt(from))) return undefined;
   const afterName = skipWhile(text, from + 1, (next) => ATTRIBUTE_NAME_CHARACTER.test(next));
-  const equals = skipWhile(text, afterName, (next) => WHITESPACE.test(next));
+  const equals = skipWhile(text, afterName, isWhitespace);
   if (text.charAt(equals) !== '=') return undefined;
-  return endOfAttributeValue(text, skipWhile(text, equals + 1, (next) => WHITESPACE.test(next)));
+  return endOfAttributeValue(text, skipWhile(text, equals + 1, isWhitespace));
 }
 
 function endOfWellFormedTag(text: string, from: number): number | undefined {
   let index = from;
   while (index < text.length) {
-    const next = skipWhile(text, index, (character) => WHITESPACE.test(character));
+    const next = skipWhile(text, index, isWhitespace);
     if (text.charAt(next) === '>') return next + 1;
     if (text.startsWith('/>', next)) return next + 2;
     if (next === index) return undefined;
@@ -87,7 +90,7 @@ function endOfTag(text: string, from: number): number {
         continue;
       }
     }
-    afterEquals = character === '=' || (afterEquals && WHITESPACE.test(character));
+    afterEquals = character === '=' || (afterEquals && isWhitespace(character));
   }
   return text.length;
 }
@@ -102,7 +105,6 @@ function endOfBogusMarkup(text: string, from: number): number | undefined {
 }
 
 function endOfMarkup(text: string, from: number): number | undefined {
-  if (from >= text.length) return undefined;
   if (text.startsWith('!--', from)) return endOfComment(text, from);
   if (OPENER_PUNCTUATION.has(text.charAt(from)) && !LETTER.test(text.charAt(from + 1))) return endOfBogusMarkup(text, from);
   return MARKUP_START.test(text.charAt(from)) ? endOfTag(text, from) : undefined;
