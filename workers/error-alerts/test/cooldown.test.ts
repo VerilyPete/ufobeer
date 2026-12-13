@@ -432,3 +432,173 @@ describe('checkCooldown: overflow sender promoted after another key was read fro
     expect(results).toEqual([true, false, true, false]);
   });
 });
+
+function seededRandom(seed: number): () => number {
+  const state = { value: seed >>> 0 };
+  return () => {
+    state.value = (state.value + 0x6d2b79f5) >>> 0;
+    const mixed = Math.imul(state.value ^ (state.value >>> 15), 1 | state.value);
+    const spread = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((spread ^ (spread >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function pick<T>(random: () => number, items: ReadonlyArray<T>): T {
+  const item = items[Math.floor(random() * items.length)];
+  if (item === undefined) throw new Error('pick from an empty list');
+  return item;
+}
+
+const PROPERTY_MODES: ReadonlyArray<StoreMode> = [
+  KV_HEALTHY,
+  KV_HEALTHY,
+  KV_DOWN,
+  { readFails: false, writeFails: true },
+  { readFails: true, writeFails: false },
+];
+const QUARTER_WINDOW = COOLDOWN_MS / 4;
+const PROPERTY_ISOLATES = 3;
+
+type PropertyStep = {
+  readonly isolate: number;
+  readonly keys: ReadonlyArray<string>;
+  readonly at: number;
+  readonly mode: StoreMode;
+};
+
+type SequenceShape = {
+  readonly length: number;
+  readonly keys: ReadonlyArray<string>;
+  readonly gaps: ReadonlyArray<number>;
+  readonly isolates: ReadonlyArray<number>;
+  readonly startWithFill: boolean;
+};
+
+const MANY_KEYS_SHAPE: SequenceShape = {
+  length: 16,
+  keys: ['error:A', 'error:B', 'error:C'],
+  gaps: [0, 1, 1_000, QUARTER_WINDOW, 99_999, COOLDOWN_MS - 1, COOLDOWN_MS, COOLDOWN_MS + 1],
+  isolates: [0, 0, 1, 2],
+  startWithFill: false,
+};
+
+const AT_KEY_LIMIT_SHAPE: SequenceShape = {
+  length: 14,
+  keys: ['error:A', 'error:B'],
+  gaps: [0, 1, COOLDOWN_MS / 8, COOLDOWN_MS / 8 + 1, COOLDOWN_MS / 6, COOLDOWN_MS / 6 - 1, QUARTER_WINDOW],
+  isolates: [0, 0, 1],
+  startWithFill: true,
+};
+
+function generateSteps(seed: number, shape: SequenceShape): ReadonlyArray<PropertyStep> {
+  const random = seededRandom(seed);
+  return Array.from({ length: shape.length }).reduce<ReadonlyArray<PropertyStep>>((steps, _, index) => {
+    const previous = steps[steps.length - 1];
+    const at = previous === undefined ? 0 : previous.at + pick(random, shape.gaps);
+    const fill = shape.startWithFill && index === 0;
+    const keys = fill ? distinctKeys(`fill${seed}`, MAX_TRACKED_KEYS) : [pick(random, shape.keys)];
+    const isolate = fill ? 0 : pick(random, shape.isolates);
+    return [...steps, { isolate, keys, at, mode: pick(random, PROPERTY_MODES) }];
+  }, []);
+}
+
+function storedLastSent(store: { readonly data: Map<string, string> }, key: string): number | null {
+  const parsed: unknown = JSON.parse(store.data.get(`cooldown:${key}`) ?? 'null');
+  if (typeof parsed !== 'object' || parsed === null || !('lastSent' in parsed)) return null;
+  return typeof parsed.lastSent === 'number' ? parsed.lastSent : null;
+}
+
+function makeSendHistory() {
+  const latestSend = new Map<string, number>();
+  const latestFallbackSend = new Map<string, number>();
+  const known = Array.from({ length: PROPERTY_ISOLATES }, () => new Map<string, number>());
+  const active = (sentAt: number | undefined, at: number): boolean =>
+    sentAt !== undefined && at - sentAt < COOLDOWN_MS;
+  const ownKey = (isolate: number, key: string): string => `${isolate}|${key}`;
+  const knownTo = (isolate: number): Map<string, number> => known[isolate] ?? new Map<string, number>();
+  return {
+    observe(isolate: number, key: string, at: number): void {
+      knownTo(isolate).set(key, Math.max(at, knownTo(isolate).get(key) ?? at));
+    },
+    send(options: { readonly isolate: number; readonly key: string; readonly at: number; readonly kvFailed: boolean }): void {
+      latestSend.set(options.key, options.at);
+      knownTo(options.isolate).set(options.key, options.at);
+      if (options.kvFailed) latestFallbackSend.set(ownKey(options.isolate, options.key), options.at);
+    },
+    mainFallbackActive(isolate: number, key: string, at: number): boolean {
+      return active(latestFallbackSend.get(ownKey(isolate, key)), at);
+    },
+    sentAnywhereWithinWindow(key: string, at: number): boolean {
+      return active(latestSend.get(key), at);
+    },
+    overflowSuppressionJustified(isolate: number, key: string, at: number): boolean {
+      const recent = [...knownTo(isolate)].filter(([other, sentAt]) => other !== key && active(sentAt, at));
+      return recent.length >= MAX_TRACKED_KEYS;
+    },
+  };
+}
+
+type Violation = { readonly seed: number; readonly step: number; readonly key: string; readonly rule: string };
+
+async function runPropertySequence(seed: number, steps: ReadonlyArray<PropertyStep>): Promise<ReadonlyArray<Violation>> {
+  const isolates = [];
+  for (const _ of Array.from({ length: PROPERTY_ISOLATES })) isolates.push(await loadIsolate());
+  const store = makeSwitchableStore();
+  const history = makeSendHistory();
+  const violations: Violation[] = [];
+
+  for (const [index, step] of steps.entries()) {
+    const isolate = isolates[step.isolate];
+    if (isolate === undefined) throw new Error('unknown isolate');
+    store.mode = step.mode;
+    for (const key of step.keys) {
+      const stored = storedLastSent(store, key);
+      const readOk = !step.mode.readFails;
+      const writeOk = !step.mode.writeFails;
+      const storedActive = stored !== null && step.at - stored < COOLDOWN_MS;
+      const mainUsesFallback = !readOk || !writeOk;
+      const mainSuppresses = mainUsesFallback
+        ? history.mainFallbackActive(step.isolate, key, step.at)
+        : storedActive;
+      const sentWithinWindow = history.sentAnywhereWithinWindow(key, step.at);
+
+      const { shouldSend } = await isolate.checkCooldown(store, key, step.at);
+
+      if (readOk && stored !== null) history.observe(step.isolate, key, stored);
+      if (shouldSend) history.send({ isolate: step.isolate, key, at: step.at, kvFailed: mainUsesFallback });
+      if (shouldSend && mainSuppresses) violations.push({ seed, step: index, key, rule: 'sent where main suppresses' });
+      const suppressionJustified = (): boolean =>
+        sentWithinWindow || history.overflowSuppressionJustified(step.isolate, key, step.at);
+      if (!shouldSend && !suppressionJustified()) {
+        violations.push({ seed, step: index, key, rule: 'suppressed past the window after its last send' });
+      }
+    }
+  }
+  return violations;
+}
+
+async function propertyViolations(options: {
+  readonly seeds: number;
+  readonly shape: SequenceShape;
+}): Promise<ReadonlyArray<Violation>> {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const violations: Violation[] = [];
+  for (const seed of Array.from({ length: options.seeds }, (_, index) => index + 1)) {
+    violations.push(...(await runPropertySequence(seed, generateSteps(seed, options.shape))));
+  }
+  return violations;
+}
+
+describe('checkCooldown: decisions against a reference model over generated sequences', () => {
+  it('never sends where main would suppress and never suppresses a key past one window after its own last send', async () => {
+    const violations = await propertyViolations({ seeds: 1500, shape: MANY_KEYS_SHAPE });
+
+    expect(violations.slice(0, 5)).toEqual([]);
+  });
+
+  it('keeps both bounds when an isolate starts at its key limit', async () => {
+    const violations = await propertyViolations({ seeds: 1500, shape: AT_KEY_LIMIT_SHAPE });
+
+    expect(violations.slice(0, 5)).toEqual([]);
+  }, 60_000);
+});
