@@ -28,19 +28,25 @@ export type EmailCapResult = {
   readonly degraded: boolean;
 };
 
+function wholeCount(count: number): number | null {
+  if (count >= MAX_EMAILS_PER_WINDOW) return MAX_EMAILS_PER_WINDOW;
+  if (!Number.isFinite(count) || count < 0) return null;
+  return Math.floor(count);
+}
+
+function validWindow(parsed: unknown): WindowState | null {
+  if (typeof parsed !== 'object' || parsed === null) return null;
+  if (!('windowStart' in parsed) || !('count' in parsed)) return null;
+  const { windowStart, count } = parsed;
+  if (typeof windowStart !== 'number' || Number.isNaN(windowStart) || typeof count !== 'number') return null;
+  const whole = wholeCount(count);
+  return whole === null ? null : { windowStart, count: whole };
+}
+
 function parseState(raw: string | null): WindowState | null {
   if (raw === null) return null;
   try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (
-      typeof parsed === 'object' &&
-      parsed !== null &&
-      typeof (parsed as WindowState).windowStart === 'number' &&
-      typeof (parsed as WindowState).count === 'number'
-    ) {
-      return parsed as WindowState;
-    }
-    return null;
+    return validWindow(JSON.parse(raw));
   } catch {
     return null;
   }
