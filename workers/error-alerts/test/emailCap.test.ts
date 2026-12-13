@@ -502,6 +502,39 @@ describe('reserveEmailSlot: sends made while KV failed reach the recovered windo
   });
 });
 
+describe('reserveEmailSlot: stored windows that start in the future', () => {
+  it('keeps the stored start when it counts a reservation in a stored window', async () => {
+    const isolate = await loadIsolate();
+    const store = makeModalStore();
+    store.data.set('email-cap:window', JSON.stringify({ windowStart: SECOND, count: 2 }));
+
+    const now = (await isolate.reserveEmailSlot(store, 0)).allowed;
+    const stored = storedWindow(store);
+    const oneWindowLater = (await isolate.reserveEmailSlot(store, COOLDOWN_MS)).allowed;
+
+    expect(stored).toEqual({ windowStart: SECOND, count: 3 });
+    expect([now, oneWindowLater]).toEqual([true, false]);
+  });
+
+  it('holds a full future window locally for one window from when it was first read, however often it is read again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const isolate = await loadIsolate();
+    const store = makeModalStore();
+    store.data.set('email-cap:window', JSON.stringify({ windowStart: 9_000_000, count: MAX_EMAILS_PER_WINDOW }));
+    const reserve = reserverFor(store);
+
+    const results = [
+      await reserve(isolate, 0, HEALTHY),
+      await reserve(isolate, 200, HEALTHY),
+      await reserve(isolate, 400, HEALTHY),
+      await reserve(isolate, 600, HEALTHY),
+      await reserve(isolate, 650, READ_FAILS),
+    ];
+
+    expect(results).toEqual([false, false, false, false, true]);
+  });
+});
+
 function seededRandom(seed: number): () => number {
   const state = { value: seed >>> 0 };
   return () => {
