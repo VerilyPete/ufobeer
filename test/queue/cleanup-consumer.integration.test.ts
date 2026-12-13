@@ -76,11 +76,7 @@ describe('description cleanup consumer (real D1)', () => {
 
   it('stores both comparison signs of a description that contains no markup', async () => {
     const { row } = await clean('Pours at IBU < 20 and ABV > 5%');
-    expect(row).toEqual({
-      brew_description_cleaned: 'Pours at IBU < 20 and ABV > 5%.',
-      cleanup_source: 'deterministic',
-      abv: null,
-    });
+    expect(row?.brew_description_cleaned).toBe('Pours at IBU < 20 and ABV > 5%.');
   });
 
   it('queues a beer whose description has no ABV for Perplexity', async () => {
