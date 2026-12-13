@@ -15,6 +15,8 @@ declare module 'vitest' {
 	interface ProvidedContext {
 		/** Every queue consumer's retry settings, from wrangler.jsonc */
 		queueConsumers: QueueConsumerSettings[];
+		/** Contents of ./schema.sql, compared with the migration chain */
+		schemaSql: string;
 		/** True when USAGE_BENCH=1: run the 50,000-row usage report benchmark */
 		usageBench: boolean;
 	}

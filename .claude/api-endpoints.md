@@ -166,9 +166,10 @@ install that changed value during a day counts under each value.
 and B). In `retention`, a period appears only once it is complete, so a
 cohort with no complete first week has no rows. In `ratios`, every ratio is
 returned for every scope; `value` is `null` when the denominator is 0, and
-only `ai_fallback_share_of_published` is bounded at 1. Both are refused when
-the range holds more than 50,000 `usage_daily` rows
-(`USAGE_REPORT_ROW_BUDGET`), the size they were benchmarked at.
+only `ai_fallback_share_of_published` is bounded at 1. `breakdown`, `retention`
+and `ratios` are refused when the range holds more than 50,000 `usage_daily`
+rows (`USAGE_REPORT_ROW_BUDGET`); `daily`, `events` and `adoption` have no row
+budget.
 
 Timed against production on 2026-12-06 (18 installs, a 30-day range), three
 requests per view, from a browser through Grafana's data source proxy, so
@@ -189,7 +190,7 @@ network hops. The 50,000-row figures are in `plans/usage-insights.md`
 
 **Responses:** `200` with a JSON array of flat rows and `Cache-Control:
 no-store`; `400` with
-`{"error": "Invalid report query", "detail": ...}`, or for `retention` and
+`{"error": "Invalid report query", "detail": ...}`, or for `breakdown`, `retention` and
 `ratios` over the row budget
 `{"error": "Usage report over budget", "code": "usage_report_over_budget", "detail": ...}`
 (narrow `from` and `to`; each refusal is logged with `console.error`); `401` without a valid
@@ -321,6 +322,10 @@ Manually trigger enrichment processing for beers missing ABV.
 JSON body (optional, may be empty; unknown fields are a 400):
 - `limit` (optional) - Max beers to queue, 1-100 (default: 50)
 - `exclude_failures` (optional) - Skip beers with a pending DLQ entry (default: false)
+- `dry_run` (optional) - Run the quota checks and selection, report the number of beers
+  that would be queued in `beers_queued`, and change nothing: no row is
+  claimed or marked skipped and nothing is sent. The audit log records it as
+  `attempted` (default: false)
 
 **Response:** `skip_reason` appears only when nothing was queued for that reason:
 `kill_switch`, `daily_limit`, `monthly_limit` or `no_eligible_beers`.
@@ -335,14 +340,15 @@ JSON body (optional, may be empty; unknown fields are a 400):
       "monthly": { "used": 1200, "limit": 2000, "remaining": 800 }
     },
     "enabled": true,
-    "filters": { "exclude_failures": false }
+    "filters": { "exclude_failures": false },
+    "dry_run": false
   }
 }
 ```
 
 ### POST /admin/cleanup/trigger
 
-Trigger description cleanup. One run every 5 minutes (dry runs are exempt).
+Trigger description cleanup. One run every 5 minutes (dry runs are exempt). A run claims the window in one conditional `system_state` write just before it queues anything, so concurrent triggers cannot both run; a preview, a dry run, or a run that finds nothing to clean does not start it. A refused run gets 429 `OPERATION_IN_PROGRESS` with a `Retry-After` header and `error.retry_after_seconds`.
 
 **JSON Body:**
 - `mode` (required) - `missing`: beers never cleaned and not yet queued. `all`: beers whose cleaned text came from legacy cleanup or an older `CLEANUP_VERSION`. Their current cleaned text keeps being served until the re-clean rewrites it.
@@ -424,7 +430,7 @@ Get DLQ statistics.
     "oldest_pending_age_hours": 4.5,
     "top_failing_brewers": [{ "brewer": "Local Brewery", "count": 3 }],
     "repeat_failures": [{ "beer_id": "12345", "beer_name": "Failed Beer", "replay_count": 2 }],
-    "last_24h": { "replayed_24h": 1, "acknowledged_24h": 0, "new_failures_24h": 2 }
+    "last_24h": { "replayed_24h": 1, "acknowledged_24h": 0, "new_failures_24h": 10 }
   }
 }
 ```
@@ -473,8 +479,10 @@ entry is not re-sent until you replay it again.
 ### POST /admin/dlq/acknowledge
 
 Acknowledge (dismiss) pending messages without replaying them. Only
-`pending` entries change; `failed_count` counts the requested ids that were
-not pending.
+`pending` entries change. `failed_count` is `requested_count` minus
+`acknowledged_count`: ids that were not found or not pending, and repeats of an
+id in the request (`[1, 1]` for one pending entry gives `acknowledged_count: 1`,
+`failed_count: 1`).
 
 **Request Body:** (`ids` are DLQ row ids, at most 100)
 ```json
@@ -519,12 +527,34 @@ Admin handlers mostly use a nested shape:
 }
 ```
 
-Two cases are flat instead: a failed admin authentication (status 403) and an
-invalid request body on `POST /admin/enrich/trigger` (400,
-`{"error": "Invalid request body", "requestId": "…"}`). Validation errors on the
-other admin endpoints, such as a bad `cursor` on `GET /admin/dlq` or an invalid
-body on `POST /admin/cleanup/trigger`, are nested. Check the `error` field's
-type before reading it.
+A failed admin authentication (status 403) is flat. Body problems depend on
+where they fail:
+
+- **Shared body reader** (`src/utils/body.ts`), used by `POST /beers/batch`,
+  `POST /beers/sync`, `POST /usage` and every admin endpoint that takes a body.
+  Its errors are always nested and carry `error.code`: `415`
+  `UNSUPPORTED_MEDIA_TYPE` (`Content-Type` is not `application/json`), `413`
+  `PAYLOAD_TOO_LARGE` (declared or streamed size over the limit) and `400`
+  `INVALID_JSON` (empty, unreadable or malformed body). Malformed JSON is
+  therefore nested on all of those routes. `POST /admin/enrich/trigger` alone
+  treats a completely empty body as "no options" instead of `INVALID_JSON`.
+  ```json
+  {
+    "success": false,
+    "error": { "message": "Request body is not valid JSON", "code": "INVALID_JSON" },
+    "requestId": "…"
+  }
+  ```
+- **Schema failures after the body parsed** keep each route's own shape. Flat:
+  `POST /beers/batch` (`{"error": "ids array required"}`), `POST /beers/sync`
+  (`{"error": "beers array required"}`), `POST /usage`
+  (`{"error": "Invalid usage report"}`) and `POST /admin/enrich/trigger`
+  (`{"error": "Invalid request body"}`, for example for `{"limit": 0}`), each
+  with `requestId`. Nested: `POST /admin/cleanup/trigger`, and
+  `POST /admin/dlq/replay` and `/acknowledge` (`INVALID_REQUEST`), as is a bad
+  `cursor` on `GET /admin/dlq`.
+
+Check the `error` field's type before reading it.
 
 ### Common Status Codes
 - `400` - Bad request (missing params, invalid input)
