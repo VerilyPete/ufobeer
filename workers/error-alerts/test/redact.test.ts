@@ -86,3 +86,38 @@ describe('pathOnly', () => {
     expect(pathOnly('/relative/path?token=abc')).toBe('/relative/path');
   });
 });
+
+const ADVERSARIAL_LENGTH = 32 * 1024;
+const LINEAR_TIME_BUDGET_MS = 250;
+
+const adversarialInputs: ReadonlyArray<{ readonly name: string; readonly text: string }> = [
+  { name: "'a-' repeated", text: `${'a-'.repeat(ADVERSARIAL_LENGTH / 2)}a` },
+  { name: "'u@' then 'a-' repeated", text: `u@${'a-'.repeat(ADVERSARIAL_LENGTH / 2)}` },
+  { name: "'a+' repeated", text: `${'a+'.repeat(ADVERSARIAL_LENGTH / 2)}a` },
+];
+
+function timeRedaction(text: string): number {
+  const started = performance.now();
+  redact(text);
+  return performance.now() - started;
+}
+
+describe('redact: adversarial input', () => {
+  it.each(adversarialInputs)('redacts 32 KB of $name within a linear-time budget', ({ text }) => {
+    expect(timeRedaction(text)).toBeLessThan(LINEAR_TIME_BUDGET_MS);
+  });
+
+  it('still redacts an email address that follows a long run of local-part characters', () => {
+    const text = `${'a-'.repeat(2000)} then user@example.com`;
+    expect(redact(text)).not.toContain('user@example.com');
+  });
+
+  it('still redacts a token inside a long run of separators', () => {
+    const text = `${'-'.repeat(2000)} a1b2c3d4e5f6g7h8i9j0k1l2m3 ${'-'.repeat(2000)}`;
+    expect(redact(text)).not.toContain('a1b2c3d4e5f6g7h8i9j0k1l2m3');
+  });
+
+  it('keeps sentence punctuation after a redacted email address', () => {
+    expect(redact('mail user@example.com.')).toBe('mail [redacted-email].');
+  });
+});

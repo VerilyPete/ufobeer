@@ -24,7 +24,12 @@ import type {
 } from '../types';
 import { errorResponse } from '../context';
 import { readBoundedJson, boundedJsonErrorResponse } from '../utils/body';
-import { DLQ_REPLAY_CLAIM_STALE_MS, MAX_DLQ_CURSOR_LENGTH, SMALL_JSON_BODY_MAX_BYTES } from '../constants';
+import {
+  D1_MAX_PARAMS_PER_STATEMENT,
+  DLQ_REPLAY_CLAIM_STALE_MS,
+  MAX_DLQ_CURSOR_LENGTH,
+  SMALL_JSON_BODY_MAX_BYTES,
+} from '../constants';
 import {
   DlqReplayRequestSchema,
   DlqAcknowledgeRequestSchema,
@@ -669,15 +674,17 @@ export async function handleDlqAcknowledge(
     const limitedIds = ids;
     const now = Date.now();
 
-    const placeholders = limitedIds.map(() => '?').join(',');
-    const result = await env.DB.prepare(
+    const chunkSize = D1_MAX_PARAMS_PER_STATEMENT - 1;
+    const chunks = Array.from({ length: Math.ceil(limitedIds.length / chunkSize) },
+      (_, index) => limitedIds.slice(index * chunkSize, (index + 1) * chunkSize));
+    const results = await env.DB.batch(chunks.map((chunk) => env.DB.prepare(
       `UPDATE dlq_messages
        SET status = 'acknowledged', acknowledged_at = ?
-       WHERE id IN (${placeholders}) AND status = 'pending'`
-    ).bind(now, ...limitedIds).run();
+       WHERE id IN (${chunk.map(() => '?').join(',')}) AND status = 'pending'`
+    ).bind(now, ...chunk)));
 
     const requestedCount = limitedIds.length;
-    const acknowledgedCount = result.meta.changes;
+    const acknowledgedCount = results.reduce((count, result) => count + result.meta.changes, 0);
     // Rows requested but not acknowledged: not found, or not in 'pending'
     // status (already acknowledged/replaying/replayed). Surfaced so the
     // caller -- and the admin audit row at the index.ts call site -- can
