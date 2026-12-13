@@ -52,6 +52,7 @@ async function resetDatabase(): Promise<void> {
     env.DB.prepare('DELETE FROM enrichment_limits'),
     env.DB.prepare('DELETE FROM dlq_messages'),
     env.DB.prepare('DELETE FROM rate_limits'),
+    env.DB.prepare('DELETE FROM audit_log'),
   ]);
 }
 
@@ -137,5 +138,15 @@ describe('enrichment trigger dry run (real D1, full route)', () => {
 
     expect(sent).toHaveLength(1);
     expect(json['data']).toMatchObject({ beers_queued: 1, dry_run: false });
+  });
+
+  it('records a dry run in the admin audit log as attempted, not success', async () => {
+    await resetDatabase();
+    await seed([pendingBeer('a')]);
+
+    await trigger({ dry_run: true });
+
+    const entry = await env.DB.prepare("SELECT error FROM audit_log WHERE path = 'enrich_trigger'").first<{ error: string }>();
+    expect(JSON.parse(entry?.error ?? '{}')).toMatchObject({ outcome: 'attempted', dry_run: true, beers_queued: 1 });
   });
 });
