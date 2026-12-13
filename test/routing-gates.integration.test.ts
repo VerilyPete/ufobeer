@@ -237,4 +237,40 @@ describe('GET /beers?fresh=true after admin authorization', () => {
     expect(response.status).toBe(304);
     expect(await freshRow()).toEqual({ status_code: 304, outcome: 'failed' });
   });
+
+  it('records an uncaught handler failure as a failed 500 and still answers 500', async () => {
+    await env.DB.prepare("INSERT INTO store_taplist_cache (store_id, response_json, cached_at) VALUES ('13879', '[]', 9000000000000000)").run();
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('upstream down'));
+
+    const response = await quietly(() => invoke('/beers?sid=13879&fresh=true', { headers: ADMIN_HEADERS }));
+
+    expect(response.status).toBe(500);
+    expect(await freshRow()).toEqual({ status_code: 500, outcome: 'failed' });
+  });
+
+  it('records a degraded rate limiter as a failed 503', async () => {
+    const realPrepare = env.DB.prepare.bind(env.DB);
+    const limiterCalls: string[] = [];
+    const failingDb: D1Database = new Proxy(env.DB, {
+      get: (target, property) => {
+        if (property !== 'prepare') return Reflect.get(target, property, target);
+        return (query: string) => {
+          if (!query.includes('rate_limits')) return realPrepare(query);
+          limiterCalls.push(query);
+          if (limiterCalls.length < 2) return realPrepare(query);
+          throw new Error('d1 unavailable');
+        };
+      },
+    });
+    const degradedEnv: Env = { ...testEnv, DB: failingDb };
+    const ctx = createExecutionContext();
+
+    const response = await quietly(() => worker.fetch(new Request('https://api.ufobeer.app/beers?sid=13879&fresh=true', {
+      headers: { 'CF-Connecting-IP': CLIENT_IP, ...ADMIN_HEADERS },
+    }), degradedEnv, ctx));
+    await waitOnExecutionContext(ctx);
+
+    expect(response.status).toBe(503);
+    expect(await freshRow()).toEqual({ status_code: 503, outcome: 'failed' });
+  });
 });
