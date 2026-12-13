@@ -60,6 +60,27 @@ describe('sanitizeDescription an attribute quote that closes in later prose', ()
   });
 });
 
+describe('sanitizeDescription a less-than sign and punctuation before no name', () => {
+  it.each([
+    ['an exclamation', 'Wow<! What a beer'],
+    ['a question', 'What <? is this'],
+  ])('keeps %s', (_case, raw) => {
+    expect(sanitizeDescription(raw)).toBe(raw);
+  });
+
+  it.each([
+    ['a doctype', '<!DOCTYPE html>Lager', 'Lager'],
+    ['a processing instruction', '<?xml version="1.0"?>Lager', 'Lager'],
+    ['an empty processing instruction', '<? ?>Lager', 'Lager'],
+    ['a CDATA section', '<![CDATA[x]]>Lager', 'Lager'],
+    ['an exclamation closed by a greater-than sign', 'Wow <! a > b', 'Wow b'],
+    ['an unclosed doctype', 'Hazy IPA <!doctype', 'Hazy IPA'],
+    ['an unclosed processing instruction', 'Hazy IPA <?php echo', 'Hazy IPA'],
+  ])('removes %s', (_case, raw, expected) => {
+    expect(sanitizeDescription(raw)).toBe(expected);
+  });
+});
+
 describe('sanitizeDescription a less-than sign and slash before no tag name', () => {
   it.each([
     ['a broken heart before an ABV', 'A </3 smooth lager, 5% ABV.'],
