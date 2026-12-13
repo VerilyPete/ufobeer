@@ -433,6 +433,72 @@ describe('checkCooldown: overflow sender promoted after another key was read fro
   });
 });
 
+const KV_READ_FAILS: StoreMode = { readFails: true, writeFails: false };
+
+describe('checkCooldown: a send made while the store was unreadable reaches the store once it recovers', () => {
+  it('suppresses the key in another isolate after the sending isolate sees the recovered store', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const isolateA = await loadIsolate();
+    const isolateB = await loadIsolate();
+    const store = makeSwitchableStore();
+    const checkIn = async (
+      isolate: typeof isolateA,
+      at: number,
+      mode: StoreMode,
+    ): Promise<boolean> => {
+      store.mode = mode;
+      return (await isolate.checkCooldown(store, 'error:TypeError', at)).shouldSend;
+    };
+
+    const results = [
+      await checkIn(isolateA, 0, KV_READ_FAILS),
+      await checkIn(isolateA, 1_000, KV_HEALTHY),
+      await checkIn(isolateB, 2_000, KV_HEALTHY),
+    ];
+
+    expect(results).toEqual([true, false, false]);
+  });
+
+  it('stores the original send time, so the recovered entry does not lengthen the cooldown', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const isolateA = await loadIsolate();
+    const isolateB = await loadIsolate();
+    const store = makeSwitchableStore();
+    const checkIn = async (
+      isolate: typeof isolateA,
+      at: number,
+      mode: StoreMode,
+    ): Promise<boolean> => {
+      store.mode = mode;
+      return (await isolate.checkCooldown(store, 'error:TypeError', at)).shouldSend;
+    };
+
+    const results = [
+      await checkIn(isolateA, 0, KV_READ_FAILS),
+      await checkIn(isolateA, 1_000, KV_HEALTHY),
+      await checkIn(isolateB, COOLDOWN_MS, KV_HEALTHY),
+    ];
+
+    expect(results).toEqual([true, false, true]);
+  });
+
+  it('writes the recovered send once, not on every later suppression', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const isolate = await loadIsolate();
+    const store = makeSwitchableStore();
+    const put = vi.spyOn(store, 'put');
+    store.mode = KV_READ_FAILS;
+    await isolate.checkCooldown(store, 'error:TypeError', 0);
+    store.mode = KV_HEALTHY;
+
+    for (const at of [1_000, 2_000, 3_000, 4_000]) {
+      await isolate.checkCooldown(store, 'error:TypeError', at);
+    }
+
+    expect(put).toHaveBeenCalledTimes(1);
+  });
+});
+
 function seededRandom(seed: number): () => number {
   const state = { value: seed >>> 0 };
   return () => {
