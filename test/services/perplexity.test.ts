@@ -332,7 +332,7 @@ describe('fetchAbvFromPerplexity', () => {
   });
 
   describe('error handling', () => {
-    it.each([301, 302, 307, 308] as const)('treats a %i redirect as an http error and never follows it', async (status) => {
+    it.each([301, 302, 307, 308] as const)('treats a %i redirect as a redirect failure and never follows it', async (status) => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       const upstream = redirectingUpstream({
         status,
@@ -343,7 +343,7 @@ describe('fetchAbvFromPerplexity', () => {
 
       await expect(
         fetchAbvFromPerplexity(createMockEnv(), 'Test Beer', 'Test Brewery')
-      ).rejects.toMatchObject({ kind: 'http', status });
+      ).rejects.toMatchObject({ kind: 'redirect', status });
       expect(upstream.followedTo).toEqual([]);
     });
 
