@@ -214,4 +214,11 @@ describe('sanitizeDescription cost', () => {
     const { grownMs, budgetMs } = scalingBudgetMs((size) => sanitizeDescription(unit.repeat(size)), 3_000);
     expect(grownMs).toBeLessThan(budgetMs);
   });
+
+  it.each([
+    ['encoded quotes absorbed by unquoted values after a quoted greater-than sign', "<a b='x>' c=&quot; d=foo&quot; e=&quot;"],
+  ])('grows linearly with longer units made of %s', (_case, unit) => {
+    const { grownMs, budgetMs } = scalingBudgetMs((size) => sanitizeDescription(unit.repeat(size)), 300);
+    expect(grownMs).toBeLessThan(budgetMs);
+  });
 });
