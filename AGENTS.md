@@ -72,11 +72,13 @@ rollback floor in `plans/abv-untappd-fallback.md`). The native BeerSelector app 
   (90 days including today) and must be inside the 730-day retention window; `to` defaults to today
   and can't be later. Queries live in `src/db/usage-report.ts`; metric
   definitions are in `plans/usage-dashboards.md` (Read endpoint) and, for
-  `retention` and `ratios`, `plans/usage-insights.md`. Those two views answer
-  400 `usage_report_over_budget` when the range holds more than
-  `USAGE_REPORT_ROW_BUDGET` (50,000) `usage_daily` rows; they were
+  `retention` and `ratios`, `plans/usage-insights.md`. Those two views and
+  `breakdown` answer 400 `usage_report_over_budget` when the range holds more
+  than `USAGE_REPORT_ROW_BUDGET` (50,000) `usage_daily` rows; they were
   benchmarked at that size (`USAGE_BENCH=1 npx vitest run test/benchmarks`),
-  so repeat the benchmark in the plan before raising it.
+  so repeat the benchmark in the plan before raising it. `daily`, `events`
+  and `adoption` are unbudgeted. The budget bounds `breakdown`'s reads, not
+  its size: with one app version per row it returns about 4.4 MB.
 
 ### Admin (admin API key required)
 - `POST /admin/enrich/trigger` - Trigger enrichment processing

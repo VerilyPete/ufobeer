@@ -57,6 +57,13 @@ export function withResponseHeaders(
   };
 }
 
+export function withHandlerResponseHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  Object.entries(SECURITY_HEADERS).forEach(([name, value]) => headers.set(name, value));
+  if (!headers.has('Cache-Control')) headers.set('Cache-Control', 'no-store');
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
 // ============================================================================
 // Error Response Helper
 // ============================================================================

@@ -21,22 +21,14 @@ CREATE TABLE IF NOT EXISTS enriched_beers (
     description_cleaned_at INTEGER,                -- Timestamp when cleanup was performed
     cleanup_source TEXT,                           -- 'deterministic' | 'fallback-*' | legacy 'workers-ai' | 'groq' | NULL (not yet cleaned)
     queued_for_cleanup_at INTEGER,                 -- When beer was queued for cleanup (prevents re-queueing)
-    cleanup_version INTEGER                        -- CLEANUP_VERSION that produced the cleaned text; NULL = legacy (migration 0011)
+    cleanup_version INTEGER,                       -- CLEANUP_VERSION that produced the cleaned text; NULL = legacy (migration 0011)
+    enrichment_status TEXT NOT NULL DEFAULT 'pending'  -- 'pending' | 'enriched' | 'failed' | 'not_found' | 'skipped' (migration 0007)
 );
 
 CREATE INDEX IF NOT EXISTS idx_beer_name ON enriched_beers(brew_name);
 CREATE INDEX IF NOT EXISTS idx_brewer ON enriched_beers(brewer);
-CREATE INDEX IF NOT EXISTS idx_needs_enrichment ON enriched_beers(abv) WHERE abv IS NULL;
+CREATE INDEX IF NOT EXISTS idx_needs_enrichment ON enriched_beers(id) WHERE enrichment_status = 'pending';
 CREATE INDEX IF NOT EXISTS idx_source_last_seen ON enriched_beers(enrichment_source, last_seen_at);
-
--- Partial index for efficient "missing cleanup" queries
--- Used by POST /admin/cleanup/trigger with mode=missing
--- Excludes beers already queued for cleanup to prevent re-queueing
-CREATE INDEX IF NOT EXISTS idx_beers_missing_cleanup
-ON enriched_beers(id)
-WHERE brew_description_original IS NOT NULL
-  AND brew_description_cleaned IS NULL
-  AND queued_for_cleanup_at IS NULL;
 
 -- Partial index for recently queued beers (from migration 0004)
 CREATE INDEX IF NOT EXISTS idx_enriched_beers_queued_cleanup
@@ -50,6 +42,17 @@ CREATE TABLE IF NOT EXISTS system_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL,
     updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000)
+);
+
+-- ============================================================================
+-- store_taplist_cache: Per-store cache of the merged GET /beers response (migrations 0005, 0008, 0009)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS store_taplist_cache (
+    store_id        TEXT PRIMARY KEY,
+    response_json   TEXT NOT NULL,
+    cached_at       INTEGER NOT NULL,
+    content_hash    TEXT,
+    enrichment_hash TEXT
 );
 
 -- ============================================================================
@@ -91,6 +94,15 @@ CREATE INDEX IF NOT EXISTS idx_audit_request_id ON audit_log(request_id);
 -- PRIMARY KEY on date creates an index automatically
 CREATE TABLE IF NOT EXISTS enrichment_limits (
     date TEXT PRIMARY KEY,  -- "2025-01-15" format
+    request_count INTEGER NOT NULL DEFAULT 0,
+    last_updated INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000)
+);
+
+-- ============================================================================
+-- abv_fallback_limits: Daily cap on Exa Untappd fallback calls (migration 0013)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS abv_fallback_limits (
+    date TEXT PRIMARY KEY,
     request_count INTEGER NOT NULL DEFAULT 0,
     last_updated INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000)
 );

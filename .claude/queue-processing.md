@@ -47,7 +47,7 @@ All queue config is in `wrangler.jsonc`.
   "queue": "beer-enrichment",
   "max_batch_size": 1,        // One message at a time
   "max_batch_timeout": 30,    // 30 second timeout
-  "max_retries": 3,           // 3 attempts before DLQ
+  "max_retries": 3,           // 3 retries (4 attempts) before DLQ
   "max_concurrency": 1,       // Single consumer (rate limit protection)
   "retry_delay": 60,          // 60 seconds between retries
   "dead_letter_queue": "beer-enrichment-dlq"

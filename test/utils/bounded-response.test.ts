@@ -51,6 +51,21 @@ describe('readBoundedText', () => {
       expect(pullCount).toBeLessThan(5);
     });
 
+    it('cancels the upstream stream before rejecting, so the source stops producing', async () => {
+      const cancelReasons: unknown[] = [];
+      const endless = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(new Uint8Array(64));
+        },
+        cancel(reason) {
+          cancelReasons.push(reason);
+        },
+      });
+
+      await expect(readBoundedText({ body: endless }, 100)).rejects.toThrow(ResponseTooLargeError);
+      expect(cancelReasons).toEqual([expect.any(ResponseTooLargeError)]);
+    });
+
     it('accepts a body at exactly the byte cap', async () => {
       const text = 'x'.repeat(64);
       const result = await readBoundedText({ body: streamOf(text) }, 64);

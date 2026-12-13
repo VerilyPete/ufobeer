@@ -630,8 +630,8 @@ describe('GET /beers fresh=true admin gate', () => {
 describe('POST /admin/dlq/acknowledge audit fidelity', () => {
   /**
    * A DB mock that sequences .first() calls (rate limiters, via `first`)
-   * the same way createSequencedDbMock does, but gives the
-   * `UPDATE dlq_messages ... WHERE id IN (...)` statement a `.run()` that
+   * the same way createSequencedDbMock does, but gives the batched
+   * `UPDATE dlq_messages ... WHERE id IN (...)` statement a result that
    * reports a caller-chosen `meta.changes`, so a partial acknowledge (fewer
    * rows changed than requested) can actually be exercised end to end
    * through the real handleDlqAcknowledge handler.
@@ -639,22 +639,13 @@ describe('POST /admin/dlq/acknowledge audit fidelity', () => {
   function createDlqAcknowledgeDbMock(changes: number): { db: D1Database; first: ReturnType<typeof vi.fn> } {
     const first = vi.fn();
     const db = {
-      prepare: vi.fn().mockImplementation((sql: string) => {
-        if (sql.includes('UPDATE dlq_messages')) {
-          return {
-            bind: vi.fn().mockReturnValue({
-              run: vi.fn().mockResolvedValue({ meta: { changes } }),
-            }),
-          };
-        }
-        return {
-          bind: vi.fn().mockReturnValue({
-            first,
-            run: vi.fn().mockResolvedValue({ success: true }),
-          }),
-        };
-      }),
-      batch: vi.fn().mockResolvedValue([]),
+      prepare: vi.fn().mockImplementation(() => ({
+        bind: vi.fn().mockReturnValue({
+          first,
+          run: vi.fn().mockResolvedValue({ success: true }),
+        }),
+      })),
+      batch: vi.fn().mockResolvedValue([{ meta: { changes } }]),
     } as unknown as D1Database;
     return { db, first };
   }
