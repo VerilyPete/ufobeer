@@ -22,6 +22,27 @@ function headerPattern(keys: string): RegExp {
   );
 }
 
+const TOKEN_CHAR = String.raw`(?:[A-Za-z0-9_+/-]|%2[BbFf])`;
+const TOKEN_PADDING = String.raw`(?:=|%3[Dd])`;
+const MIN_CASE_CHANGES_IN_SLASHED_TOKEN = 6;
+
+function decodeTokenRun(run: string): string {
+  return run.replace(/%2B/gi, '+').replace(/%2F/gi, '/').replace(/%3D/gi, '=');
+}
+
+function caseChanges(text: string): number {
+  return [...text].filter((char, index) => {
+    const previous = text[index - 1] ?? '';
+    return /[a-z]/.test(previous) ? /[A-Z]/.test(char) : /[A-Z]/.test(previous) && /[a-z]/.test(char);
+  }).length;
+}
+
+function looksLikeToken(run: string): boolean {
+  if (run.length < TOKEN_MIN_LENGTH) return false;
+  if (/[\d+=]/.test(run)) return true;
+  return run.includes('/') && caseChanges(run) >= MIN_CASE_CHANGES_IN_SLASHED_TOKEN;
+}
+
 const REDACTION_RULES: ReadonlyArray<RedactionRule> = [
   // `Authorization: <value>` / `X-Api-Key: <value>` / `X-Admin-Secret: <value>` header lines
   // — consume the rest of the line, since a header value like `Bearer <token>` is more
@@ -53,8 +74,8 @@ const REDACTION_RULES: ReadonlyArray<RedactionRule> = [
   // hashes, JWT segments — without flagging ordinary long English words
   // (which rarely contain digits).
   {
-    pattern: /[A-Za-z0-9_+/-]+=*/g,
-    replace: (match) => (match.length >= TOKEN_MIN_LENGTH && /\d/.test(match) ? '[redacted-token]' : match),
+    pattern: new RegExp(String.raw`${TOKEN_CHAR}+(?:${TOKEN_PADDING}+(?!${TOKEN_CHAR}|${TOKEN_PADDING}))?`, 'g'),
+    replace: (match) => (looksLikeToken(decodeTokenRun(match)) ? '[redacted-token]' : match),
   },
 ];
 
