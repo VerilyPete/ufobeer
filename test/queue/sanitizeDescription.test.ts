@@ -81,6 +81,7 @@ describe('sanitizeDescription a less-than sign before a word that names no eleme
     ['a slash between two words', 'Malt<Hops/Citra blend, SRM=6. 5% ABV.', 5],
     ['a hyphenated word and a colour reading', 'Pale<Golden-hued ale with SRM = 4. 4.6% ABV.', 4.6],
     ['an assignment after a later word', 'Smooth <Session ale: SRM=4, IBU=20, ABV=4.2%', 4.2],
+    ['an assignment with no value at the end', 'A truncated listing, 5% ABV. Malt<Hops IBU=', 5],
   ])('keeps the description and its ABV for %s', (_case, raw, abv) => {
     const cleaned = sanitizeDescription(raw);
     expect(cleaned).toBe(raw);
