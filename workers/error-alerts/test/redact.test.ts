@@ -171,3 +171,23 @@ describe('redact: IP addresses', () => {
     expect(redact('retry at 12:30:45')).toBe('retry at 12:30:45');
   });
 });
+
+describe('redact: header lines with quoted values', () => {
+  it('redacts every component of a cookie line whose first value is quoted', () => {
+    expect(redact('Cookie: "pref=x"; session=hidden; theme=dark')).toBe('Cookie: [redacted]');
+  });
+
+  it('redacts the rest of an unquoted header line after a quoted value', () => {
+    expect(redact('Authorization: "Bearer" hidden-credential')).toBe('Authorization: [redacted]');
+  });
+
+  it('redacts the rest of an unquoted x-api-key line after a single-quoted value', () => {
+    expect(redact("x-api-key: 'part' hidden-rest")).toBe('x-api-key: [redacted]');
+  });
+
+  it('stops at the end of a quoted value only when the key was a quoted object key', () => {
+    const result = redact('{"cookie":"pref=x; session=hidden","path":"/beers"}');
+    expect(result).not.toContain('session=hidden');
+    expect(result).toContain('"path":"/beers"');
+  });
+});
