@@ -110,19 +110,13 @@ function endOfTag(text: string, from: number, checked: CheckedText): Step {
   return { ok: false, at: text.length };
 }
 
-function elementName(text: string, from: number): string {
-  return text.slice(from, skipWhile(text, from, (next) => !ELEMENT_NAME_END.test(next))).toLowerCase();
-}
-
 function isAttributeValueStart(character: string): boolean {
   return isQuote(character) || UNQUOTED_VALUE_CHARACTER.test(character);
 }
 
-function startsWithAssignment(text: string, from: number): boolean {
-  const nameEnd = skipWhile(text, from, (next) => !ELEMENT_NAME_END.test(next));
-  if (!UNKNOWN_TAG_NAME.test(text.slice(from, nameEnd))) return false;
+function startsWithAssignment(text: string, nameEnd: number): boolean {
   const attributeStart = skipWhile(text, nameEnd, (next) => ATTRIBUTE_SEPARATOR.test(next));
-  if (attributeStart === nameEnd || !ATTRIBUTE_NAME_START.test(text.charAt(attributeStart))) return false;
+  if (!ATTRIBUTE_NAME_START.test(text.charAt(attributeStart))) return false;
   const attributeEnd = skipWhile(text, attributeStart + 1, (next) => ATTRIBUTE_NAME_CHARACTER.test(next));
   const equals = skipWhile(text, attributeEnd, isWhitespace);
   if (text.charAt(equals) !== '=') return false;
@@ -131,10 +125,12 @@ function startsWithAssignment(text: string, from: number): boolean {
 
 function isUnclosedTag(text: string, from: number, end: number): boolean {
   if (!LETTER.test(text.charAt(from))) return true;
-  if (HTML_ELEMENT_NAMES.has(elementName(text, from))) return true;
+  const nameEnd = skipWhile(text, from, (next) => !ELEMENT_NAME_END.test(next));
+  const name = text.slice(from, nameEnd);
+  if (HTML_ELEMENT_NAMES.has(name.toLowerCase())) return true;
   const nextOpen = text.indexOf('<', from);
   if (nextOpen !== -1 && nextOpen < end) return true;
-  return startsWithAssignment(text, from);
+  return UNKNOWN_TAG_NAME.test(name) && startsWithAssignment(text, nameEnd);
 }
 
 function endOfBogusMarkup(text: string, from: number): number | undefined {
