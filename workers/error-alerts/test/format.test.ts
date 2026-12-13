@@ -503,3 +503,29 @@ describe('buildRawEmail', () => {
     expect(raw).toMatch(/^Message-ID: <.+@ufobeer\.app>/m);
   });
 });
+
+describe('buildBody: JSON inside log arguments', () => {
+  it('redacts a header key in a JSON string passed as a log argument', () => {
+    const trace = makeTrace({
+      logs: [makeLog('error', [JSON.stringify({ 'X-Api-Key': 'hidden' })])],
+    });
+
+    expect(buildBody([trace])).not.toContain('hidden');
+  });
+
+  it('redacts a header key in a JSON string nested inside a logged object', () => {
+    const trace = makeTrace({
+      logs: [makeLog('error', [{ upstream: JSON.stringify({ authorization: 'Bearer hidden' }) }])],
+    });
+
+    expect(buildBody([trace])).not.toContain('hidden');
+  });
+
+  it('keeps the other log arguments readable', () => {
+    const trace = makeTrace({
+      logs: [makeLog('error', ['enrichment failed', JSON.stringify({ 'X-Api-Key': 'hidden' })])],
+    });
+
+    expect(buildBody([trace])).toContain('enrichment failed');
+  });
+});
