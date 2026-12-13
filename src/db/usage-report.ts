@@ -174,17 +174,6 @@ const ADOPTION_SQL = `
   GROUP BY p.event
   ORDER BY p.event`;
 
-const BREAKDOWN_SQL = `
-  SELECT day, 'app_version' AS dimension, app_version AS value, COUNT(DISTINCT install_id) AS active_installs
-  FROM usage_daily WHERE day BETWEEN ?1 AND ?2 GROUP BY day, app_version
-  UNION ALL
-  SELECT day, 'ai_status', ai_status, COUNT(DISTINCT install_id)
-  FROM usage_daily WHERE day BETWEEN ?1 AND ?2 GROUP BY day, ai_status
-  UNION ALL
-  SELECT day, 'os_major', CAST(os_major AS TEXT), COUNT(DISTINCT install_id)
-  FROM usage_daily WHERE day BETWEEN ?1 AND ?2 GROUP BY day, os_major
-  ORDER BY day, dimension, value`;
-
 /** One row per day in the range, zeros where nothing arrived; counters are null before they existed. */
 export async function readDailyReport(db: D1Database, { from, to }: UsageReportRange): Promise<readonly DailyReportRow[]> {
   return (await db.prepare(DAILY_SQL).bind(from, to, USAGE_POSTS_SINCE, USAGE_DROP_COUNTERS_SINCE).all<DailyReportRow>()).results;
@@ -201,15 +190,6 @@ export async function readEventsReport(db: D1Database, { from, to }: UsageReport
  */
 export async function readAdoptionReport(db: D1Database, { from, to }: UsageReportRange): Promise<readonly AdoptionReportRow[]> {
   return (await db.prepare(ADOPTION_SQL).bind(from, to).all<AdoptionReportRow>()).results;
-}
-
-/**
- * Distinct installs per day for each dimension value. An install that
- * changed value during a day counts under each, so a day's values can sum
- * to more than its active installs.
- */
-export async function readBreakdownReport(db: D1Database, { from, to }: UsageReportRange): Promise<readonly BreakdownReportRow[]> {
-  return (await db.prepare(BREAKDOWN_SQL).bind(from, to).all<BreakdownReportRow>()).results;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -418,15 +398,30 @@ const RATIOS_SQL = `${RATIOS_STAGES_SQL}
   ORDER BY r.ord, k.rank
   ${GUARD_LIMIT}`;
 
+/** ?1 from, ?2 to, ?3 the row budget. */
+const BREAKDOWN_SQL = `
+  WITH ${GUARD_CTE}
+  SELECT day, 'app_version' AS dimension, app_version AS value, COUNT(DISTINCT install_id) AS active_installs
+  FROM usage_daily WHERE day BETWEEN ?1 AND ?2 GROUP BY day, app_version
+  UNION ALL
+  SELECT day, 'ai_status', ai_status, COUNT(DISTINCT install_id)
+  FROM usage_daily WHERE day BETWEEN ?1 AND ?2 GROUP BY day, ai_status
+  UNION ALL
+  SELECT day, 'os_major', CAST(os_major AS TEXT), COUNT(DISTINCT install_id)
+  FROM usage_daily WHERE day BETWEEN ?1 AND ?2 GROUP BY day, os_major
+  ORDER BY day, dimension, value
+  ${GUARD_LIMIT}`;
+
 /**
  * The SQL of the budgeted reports, for the query-plan checks and the
  * benchmark (plans/usage-insights.md, Query budget). `stages` is a report's
  * CTEs without its final SELECT. Parameters: ?1 from, ?2 to, ?3 the row
  * budget, and ?4 the last complete day (retention) or the most version
- * scopes (ratios).
+ * scopes (ratios); breakdown takes no ?4.
  */
 export const USAGE_BUDGETED_REPORT_SQL = {
   count: BOUNDED_COUNT_SQL,
+  breakdown: { report: BREAKDOWN_SQL },
   retention: { stages: RETENTION_STAGES_SQL, report: RETENTION_SQL },
   ratios: { stages: RATIOS_STAGES_SQL, report: RATIOS_SQL },
 } as const;
@@ -489,6 +484,25 @@ export async function readRatiosReport(
   return readBudgeted<RatiosReportRow>(
     db,
     db.prepare(RATIOS_SQL).bind(range.from, range.to, rowBudget, USAGE_RATIO_VERSION_SCOPES),
+    range,
+    rowBudget,
+  );
+}
+
+/**
+ * Distinct installs per day for each dimension value. An install that
+ * changed value during a day counts under each, so a day's values can sum
+ * to more than its active installs. Refused when the range holds more than
+ * the row budget, since it scans the range three times.
+ */
+export async function readBreakdownReport(
+  db: D1Database,
+  range: UsageReportRange,
+  rowBudget: number = USAGE_REPORT_ROW_BUDGET,
+): Promise<BudgetedReport<BreakdownReportRow>> {
+  return readBudgeted<BreakdownReportRow>(
+    db,
+    db.prepare(BREAKDOWN_SQL).bind(range.from, range.to, rowBudget),
     range,
     rowBudget,
   );

@@ -313,6 +313,48 @@ describe('handleBeerList', () => {
       expect(body.error).toBe('Internal Server Error');
     });
 
+    it('answers 502 Upstream Error when the Flying Saucer fetch times out on a cold cache', async () => {
+      globalThis.fetch = vi.fn().mockRejectedValue(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+      const { ctx } = createMockExecutionContext();
+
+      const result = await handleBeerList(mockRequest, createMockEnv(), ctx, mockHeaders, createMockReqCtx(), '13885');
+
+      expect(result.response.status).toBe(502);
+      expect(await result.response.json()).toEqual({ error: 'Upstream Error' });
+      expect(result.beersReturned).toBe(0);
+    });
+
+    it('answers 502 Upstream Error when the Flying Saucer body times out mid-stream on a cold cache', async () => {
+      const timedOutBody = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.error(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+        },
+      });
+      globalThis.fetch = vi.fn().mockResolvedValue(new Response(timedOutBody, { status: 200 }));
+      const { ctx } = createMockExecutionContext();
+
+      const result = await handleBeerList(mockRequest, createMockEnv(), ctx, mockHeaders, createMockReqCtx(), '13885');
+
+      expect(result.response.status).toBe(502);
+      expect(await result.response.json()).toEqual({ error: 'Upstream Error' });
+    });
+
+    it('serves the stale cache when the Flying Saucer fetch times out', async () => {
+      globalThis.fetch = vi.fn().mockRejectedValue(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+      const cachedBeers = [createCachedBeer({ id: 'cached' })];
+      vi.mocked(getCachedTaplist).mockResolvedValue(createCachedTaplistRow({
+        response_json: JSON.stringify(cachedBeers),
+        cached_at: Date.now() - 600_000,
+      }));
+      vi.mocked(parseCachedBeers).mockReturnValue(cachedBeers);
+      const { ctx } = createMockExecutionContext();
+
+      const result = await handleBeerList(mockRequest, createMockEnv(), ctx, mockHeaders, createMockReqCtx(), '13885');
+
+      expect(result.response.status).toBe(200);
+      expect(result.cacheOutcome).toBe('stale');
+    });
+
     it('calls Flying Saucer API with correct URL and headers', async () => {
       const mockFetch = vi.fn().mockResolvedValue({
         ok: true,

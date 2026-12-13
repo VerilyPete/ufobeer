@@ -275,8 +275,8 @@ describe('handleDlqBatch', () => {
   // ==========================================================================
 
   describe('retry exhaustion (no further dead-letter destination)', () => {
-    it('retries (does not ack) when storage fails on a non-final attempt', async () => {
-      const msg = getMockMessage({ attempts: 1 });
+    it('retries (does not ack) when storage fails on the third attempt, which max_retries: 3 still follows with a fourth', async () => {
+      const msg = getMockMessage({ attempts: 3 });
       const batch = getMockBatch([msg]);
       const db = getMockDb();
       db.prepare.mockReturnValue({
@@ -295,8 +295,8 @@ describe('handleDlqBatch', () => {
       vi.restoreAllMocks();
     });
 
-    it('acks (does not retry) and logs a loud exhaustion error on the final allowed attempt', async () => {
-      const msg = getMockMessage({ attempts: 3 });
+    it('acks (does not retry) and logs a loud exhaustion error on the fourth (final) attempt', async () => {
+      const msg = getMockMessage({ attempts: 4 });
       const batch = getMockBatch([msg]);
       const db = getMockDb();
       db.prepare.mockReturnValue({
@@ -434,8 +434,8 @@ describe('handleCleanupDlqBatch', () => {
   });
 
   describe('retry exhaustion (no further dead-letter destination)', () => {
-    it('retries (does not ack) when storage fails on a non-final attempt', async () => {
-      const msg = getMockCleanupMessage({ attempts: 1 });
+    it('retries (does not ack) when storage fails on the third attempt, which max_retries: 3 still follows with a fourth', async () => {
+      const msg = getMockCleanupMessage({ attempts: 3 });
       const batch = getMockBatch([msg], 'description-cleanup-dlq');
       const db = getMockDb();
       db.prepare.mockReturnValue({
@@ -454,8 +454,8 @@ describe('handleCleanupDlqBatch', () => {
       vi.restoreAllMocks();
     });
 
-    it('acks (does not retry) and logs a loud exhaustion error on the final allowed attempt', async () => {
-      const msg = getMockCleanupMessage({ attempts: 3 });
+    it('acks (does not retry) and logs a loud exhaustion error on the fourth (final) attempt', async () => {
+      const msg = getMockCleanupMessage({ attempts: 4 });
       const batch = getMockBatch([msg], 'description-cleanup-dlq');
       const db = getMockDb();
       db.prepare.mockReturnValue({

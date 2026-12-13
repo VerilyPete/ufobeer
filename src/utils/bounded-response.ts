@@ -74,7 +74,9 @@ async function readBoundedStream(body: ReadableStream<Uint8Array>, maxBytes: num
       if (value && value.byteLength > 0) {
         total += value.byteLength;
         if (total > maxBytes) {
-          throw new ResponseTooLargeError(maxBytes);
+          const tooLarge = new ResponseTooLargeError(maxBytes);
+          await reader.cancel(tooLarge).catch(() => undefined);
+          throw tooLarge;
         }
         chunks.push(value);
       }
