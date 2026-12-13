@@ -274,6 +274,7 @@ type SharedStoreMode = { readonly readFails: boolean; readonly writeFails: boole
 
 const HEALTHY: SharedStoreMode = { readFails: false, writeFails: false };
 const READ_FAILS: SharedStoreMode = { readFails: true, writeFails: false };
+const WRITE_FAILS: SharedStoreMode = { readFails: false, writeFails: true };
 
 function makeModalStore(): EmailCapStore & { mode: SharedStoreMode; readonly data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -316,6 +317,25 @@ describe('reserveEmailSlot: a read outage that spans a window boundary', () => {
       await reserve(isolateB, 300, HEALTHY),
       await reserve(isolateA, 301, READ_FAILS),
       await reserve(isolateA, 302, READ_FAILS),
+      await reserve(isolateA, 303, HEALTHY),
+    ];
+
+    expect(results).toEqual([true, true, true, true, true, false, true]);
+  });
+
+  it('keeps counting the degraded window that failed writes opened after a fresh isolate opens a stored window', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const isolateA = await loadIsolate();
+    const isolateB = await loadIsolate();
+    const reserve = reserverFor(makeModalStore());
+
+    const results = [
+      await reserve(isolateA, 0, HEALTHY),
+      await reserve(isolateA, 200, WRITE_FAILS),
+      await reserve(isolateA, 201, WRITE_FAILS),
+      await reserve(isolateB, 300, HEALTHY),
+      await reserve(isolateA, 301, WRITE_FAILS),
+      await reserve(isolateA, 302, WRITE_FAILS),
       await reserve(isolateA, 303, HEALTHY),
     ];
 
