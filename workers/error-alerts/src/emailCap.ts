@@ -56,12 +56,21 @@ function parseState(raw: string | null): WindowState | null {
 // never raise the number of emails this isolate sends in a window. Only the
 // window KV currently holds (or, when KV holds none, the newest observed
 // one) is written back; older observed windows stay local-only constraints
-// until they expire, so KV's window is never replaced by an older one. When
-// KV cannot be read at all, this state alone bounds volume — same rationale
-// as cooldown.ts's in-isolate tier.
+// until they expire, so KV's window is never replaced by an older one. At
+// most MAX_REMEMBERED_WINDOWS observed windows are kept: one that a newer,
+// at least as full window outlasts is dropped, and past the bound the
+// fullest are kept. A stored window that starts in the future is treated as
+// starting now. When KV cannot be read at all, this state alone bounds
+// volume — same rationale as cooldown.ts's in-isolate tier.
 let localWindow: WindowState | undefined;
 let degradedWindow: WindowState | undefined;
 let observedWindows: ReadonlyArray<WindowState> = [];
+
+export const MAX_REMEMBERED_WINDOWS = MAX_EMAILS_PER_WINDOW;
+
+export function rememberedWindowCountForTesting(): number {
+  return observedWindows.length;
+}
 
 export function resetFallbackForTesting(): void {
   localWindow = undefined;
@@ -97,15 +106,40 @@ function openWindow(state: WindowState | null | undefined, now: number): WindowS
   return state;
 }
 
+function startedByNow(state: WindowState | null, now: number): WindowState | null {
+  if (state === null || state.windowStart <= now) return state;
+  return { windowStart: now, count: state.count };
+}
+
+function cappedCount(window: WindowState): number {
+  return Math.min(window.count, MAX_EMAILS_PER_WINDOW);
+}
+
+function withoutDominated(windows: ReadonlyArray<WindowState>): ReadonlyArray<WindowState> {
+  const newestFirst = [...windows].sort((a, b) => b.windowStart - a.windowStart);
+  const kept: WindowState[] = [];
+  newestFirst.forEach((window) => {
+    const newer = kept[kept.length - 1];
+    if (newer === undefined || cappedCount(window) > cappedCount(newer)) kept.push(window);
+  });
+  return kept;
+}
+
+function strictest(windows: ReadonlyArray<WindowState>): ReadonlyArray<WindowState> {
+  if (windows.length <= MAX_REMEMBERED_WINDOWS) return windows;
+  return [...windows]
+    .sort((a, b) => cappedCount(b) - cappedCount(a) || b.windowStart - a.windowStart)
+    .slice(0, MAX_REMEMBERED_WINDOWS);
+}
+
 function openWindows(states: ReadonlyArray<WindowState | null | undefined>, now: number): ReadonlyArray<WindowState> {
-  const byStart = states.reduce((windows, state) => {
+  const byStart = new Map<number, WindowState>();
+  states.forEach((state) => {
     const open = openWindow(state, now);
-    if (open === null) return windows;
-    const known = windows.get(open.windowStart);
-    if (known !== undefined && known.count >= open.count) return windows;
-    return new Map(windows).set(open.windowStart, open);
-  }, new Map<number, WindowState>());
-  return [...byStart.values()];
+    const known = open === null ? undefined : byStart.get(open.windowStart);
+    if (open !== null && (known === undefined || open.count > known.count)) byStart.set(open.windowStart, open);
+  });
+  return strictest(withoutDominated([...byStart.values()]));
 }
 
 function newest(windows: ReadonlyArray<WindowState>): WindowState | null {
@@ -115,9 +149,21 @@ function newest(windows: ReadonlyArray<WindowState>): WindowState | null {
   );
 }
 
-function windowToWrite(reserved: ReadonlyArray<WindowState>, live: WindowState | null, now: number): WindowState {
-  const target = live === null ? newest(reserved) : reserved.find((window) => window.windowStart === live.windowStart);
-  return target ?? { windowStart: now, count: 1 };
+function mostCounted(live: WindowState, remembered: ReadonlyArray<WindowState>): WindowState {
+  return remembered.reduce(
+    (most, window) => (window.windowStart === most.windowStart && window.count > most.count ? window : most),
+    live,
+  );
+}
+
+function windowToWrite(options: {
+  readonly live: WindowState | null;
+  readonly known: ReadonlyArray<WindowState>;
+  readonly remembered: ReadonlyArray<WindowState>;
+  readonly now: number;
+}): WindowState {
+  const { live, known, remembered, now } = options;
+  return withReservation(live === null ? newest(known) : mostCounted(live, remembered), now);
 }
 
 function isExhausted(state: WindowState | null): boolean {
@@ -162,8 +208,9 @@ function reserveWithoutStore(now: number): EmailCapResult {
 type LocalState = { readonly local: WindowState | undefined; readonly observed: ReadonlyArray<WindowState> };
 
 async function reserveWithStore(store: EmailCapStore, read: WindowState | null, now: number): Promise<EmailCapResult> {
-  const live = openWindow(read, now);
-  const known = openWindows([live, ...observedWindows], now);
+  const live = openWindow(startedByNow(read, now), now);
+  const remembered = observedWindows;
+  const known = openWindows([live, ...remembered], now);
   const local = openWindow(localWindow, now);
   observedWindows = known;
 
@@ -174,7 +221,7 @@ async function reserveWithStore(store: EmailCapStore, read: WindowState | null, 
   const before: LocalState = { local: localWindow, observed: known };
   localWindow = withReservation(local, now);
   const reserved = known.map((window) => withReservation(window, now));
-  const next = windowToWrite(reserved, live, now);
+  const next = windowToWrite({ live, known, remembered, now });
   observedWindows = openWindows([next, ...reserved], now);
   const after: LocalState = { local: localWindow, observed: observedWindows };
 
