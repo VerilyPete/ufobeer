@@ -182,15 +182,15 @@ describe('a Perplexity redirect in the enrichment consumer', () => {
     expect(await row()).toEqual({ abv: null, enrichment_status: 'pending' });
   });
 
-  it('acknowledges a redirected message whose DLQ write fails on the final attempt, logging it loudly', async () => {
+  it('retries a redirected message whose DLQ write fails on the final attempt so the platform DLQ receives it', async () => {
     stubPerplexityRedirect(302);
-    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     const msg = message({ attempts: MAX_DLQ_CONSUMER_ATTEMPTS });
 
     await deliver(msg, dlqWritesFail(workerEnv()));
 
-    expect(msg.ack).toHaveBeenCalledOnce();
-    expect(msg.retry).not.toHaveBeenCalled();
-    expect(errorLog).toHaveBeenCalledWith(expect.stringContaining('dlq.consumer.exhausted'));
+    expect(msg.retry).toHaveBeenCalledOnce();
+    expect(msg.ack).not.toHaveBeenCalled();
+    expect(await row()).toEqual({ abv: null, enrichment_status: 'pending' });
   });
 });
