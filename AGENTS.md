@@ -179,7 +179,6 @@ Defined in `wrangler.jsonc`:
 ```
 RATE_LIMIT_RPM          # Requests per minute per client (60)
 PRE_AUTH_RPM            # Pre-auth requests/min per IP, all routes (30)
-PERPLEXITY_MAX_CONCURRENCY  # Parallel Perplexity calls (10)
 DAILY_ENRICHMENT_LIMIT  # Perplexity calls/day (500)
 MONTHLY_ENRICHMENT_LIMIT # Perplexity calls/month (2000)
 ENRICHMENT_ENABLED      # Toggle enrichment (true)

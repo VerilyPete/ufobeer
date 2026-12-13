@@ -2,7 +2,10 @@
 
 ## Authentication
 
-All endpoints require `X-API-Key` header. Admin endpoints require the admin API key.
+Send `X-API-Key` on every request except `GET /health` and `GET /livez`, which
+need no credentials. Admin endpoints (`/admin/*`) need `X-API-Key` **and** the
+admin secret in an `X-Admin-Secret` header; a missing or wrong secret is a 403.
+`GET /reports/usage` also needs `Authorization: Bearer <USAGE_REPORT_TOKEN>`.
 
 ```bash
 curl -H "X-API-Key: $API_KEY" "https://api.ufobeer.app/beers?sid=13879"
@@ -35,7 +38,9 @@ Fetch beers from Flying Saucer with enrichment data.
 **Query Parameters:**
 - `sid` (required) - Flying Saucer store ID. Must be an enabled store
   (`ENABLED_STORE_IDS` in `src/config.ts`: `13879` Sugar Land, `13888`
-  Charlotte); anything else returns 400 `Invalid store ID`.
+  Charlotte). A missing or empty `sid` returns 400
+  `Missing required parameter: sid`; any other unsupported ID returns 400
+  `Invalid store ID`.
 
 **Response:**
 ```json
@@ -63,25 +68,31 @@ Fetch beers from Flying Saucer with enrichment data.
 
 Batch lookup enrichment data for multiple beers.
 
-**Request Body:**
+**Request Body:** (at most 100 ids, `BATCH_MAX_IDS`; more is a 400, not truncated)
 ```json
 {
-  "beers": [
-    { "id": "12345", "brew_name": "Hazy IPA", "brewer": "Local Brewery" },
-    { "id": "12346", "brew_name": "Pilsner", "brewer": "Czech Brewery" }
-  ]
+  "ids": ["12345", "12346"]
 }
 ```
 
-**Response:**
+**Response:** `enrichments` is keyed by the ids found; `missing` lists the rest.
+Shared `X-Enrichment-Sources` rules apply to `enrichment_source`.
 ```json
 {
-  "results": [
-    { "id": "12345", "abv": 6.5, "confidence": 0.9 },
-    { "id": "12346", "abv": 4.8, "confidence": 0.7 }
-  ],
-  "enriched_count": 2,
-  "not_found_count": 0
+  "enrichments": {
+    "12345": {
+      "enriched_abv": 6.5,
+      "enrichment_confidence": 0.9,
+      "enrichment_source": "perplexity",
+      "is_verified": false,
+      "brew_description": "A juicy, hazy IPA with notes of citrus...",
+      "has_cleaned_description": true
+    }
+  },
+  "missing": ["12346"],
+  "requested_count": 2,
+  "truncated": false,
+  "requestId": "…"
 }
 ```
 
@@ -90,7 +101,8 @@ Batch lookup enrichment data for multiple beers.
 Records beers the mobile client saw that the API may not know yet (found via
 `POST /beers/batch`). Each item is validated on its own; invalid items are
 reported in `errors` and the rest are still written. Repeated ids collapse to
-the last valid item, but every valid item counts toward `synced`.
+the last valid item, but every valid item counts toward `synced` unless its
+beer's write failed.
 
 - A **changed description** (text differs from the stored original) replaces
   the original and its hash together, clears the cleaned text, resets an
@@ -101,8 +113,10 @@ the last valid item, but every valid item counts toward `synced`.
   and `last_seen_at`, never the stored text. A blocklisted, unverified
   pending row with no ABV is also marked `skipped`.
 - Any sighting of a row whose stored description is still uncleaned
-  re-queues it for cleanup at most once per 24 hours, first storing the hash
-  of the stored text if the stored hash is missing or wrong.
+  re-queues it for cleanup when the stored queue timestamp is absent or more
+  than 24 hours old, first storing the hash of the stored text if the stored
+  hash is missing or wrong. This is not a strict once-per-day guarantee:
+  concurrent sightings or a failed mark can queue it twice.
 - An omitted brewer keeps the stored one.
 
 **Request Body:** (at most 50 beers, `SYNC_CONSTANTS.MAX_BATCH_SIZE`)
@@ -157,9 +171,10 @@ install that changed value during a day counts under each value.
 and B). In `retention`, a period appears only once it is complete, so a
 cohort with no complete first week has no rows. In `ratios`, every ratio is
 returned for every scope; `value` is `null` when the denominator is 0, and
-only `ai_fallback_share_of_published` is bounded at 1. Both are refused when
-the range holds more than 50,000 `usage_daily` rows
-(`USAGE_REPORT_ROW_BUDGET`), the size they were benchmarked at.
+only `ai_fallback_share_of_published` is bounded at 1. `breakdown`, `retention`
+and `ratios` are refused when the range holds more than 50,000 `usage_daily`
+rows (`USAGE_REPORT_ROW_BUDGET`); `daily`, `events` and `adoption` have no row
+budget.
 
 Timed against production on 2026-12-06 (18 installs, a 30-day range), three
 requests per view, from a browser through Grafana's data source proxy, so
@@ -180,7 +195,7 @@ network hops. The 50,000-row figures are in `plans/usage-insights.md`
 
 **Responses:** `200` with a JSON array of flat rows and `Cache-Control:
 no-store`; `400` with
-`{"error": "Invalid report query", "detail": ...}`, or for `retention` and
+`{"error": "Invalid report query", "detail": ...}`, or for `breakdown`, `retention` and
 `ratios` over the row budget
 `{"error": "Usage report over budget", "code": "usage_report_over_budget", "detail": ...}`
 (narrow `from` and `to`; each refusal is logged with `console.error`); `401` without a valid
@@ -278,24 +293,23 @@ budget spent. A 204 tells the client to delete the batch.
 
 ### GET /health
 
-Health check with quota status.
+Health check with quota status. No credentials needed; it is still covered by
+the 30/min pre-auth per-IP limit. `GET /livez` is a cheaper probe that skips the
+health queries and returns `{"status": "ok"}`, but it still runs behind the same
+D1-backed pre-auth limiter, so during a D1 outage either endpoint can return the
+limiter's `503`.
 
-**Response:**
+**Response:** `200`, or `503` with
+`{"status": "error", "database": "disconnected", "error": "Database connection failed"}`
+when D1 is unreachable.
 ```json
 {
-  "status": "healthy",
-  "quotas": {
-    "enrichment": {
-      "daily_used": 45,
-      "daily_limit": 500,
-      "monthly_used": 1200,
-      "monthly_limit": 2000
-    }
-  },
-  "rate_limit": {
-    "remaining": 55,
-    "limit": 60,
-    "reset_at": 1704067260000
+  "status": "ok",
+  "database": "connected",
+  "enrichment": {
+    "enabled": true,
+    "daily": { "used": 45, "limit": 500, "remaining": 455 },
+    "monthly": { "used": 1200, "limit": 2000, "remaining": 800 }
   }
 }
 ```
@@ -304,30 +318,31 @@ Health check with quota status.
 
 ## Admin Endpoints
 
-All admin endpoints require the admin API key.
+All admin endpoints need `X-API-Key` and `X-Admin-Secret` (403 without a valid secret).
 
 ### POST /admin/enrich/trigger
 
 Manually trigger enrichment processing for beers missing ABV.
 
-**JSON Body (all optional):**
-- `limit` - Max beers to queue, 1-100 (default: 50)
-- `exclude_failures` - Skip beers with a pending DLQ entry (default: false)
-- `dry_run` - Run the quota checks and selection, report the number of beers
+JSON body (optional, may be empty; unknown fields are a 400):
+- `limit` (optional) - Max beers to queue, 1-100 (default: 50)
+- `exclude_failures` (optional) - Skip beers with a pending DLQ entry (default: false)
+- `dry_run` (optional) - Run the quota checks and selection, report the number of beers
   that would be queued in `beers_queued`, and change nothing: no row is
   claimed or marked skipped and nothing is sent. The audit log records it as
   `attempted` (default: false)
 
-**Response:**
+**Response:** `skip_reason` appears only when nothing was queued for that reason:
+`kill_switch`, `daily_limit`, `monthly_limit` or `no_eligible_beers`.
 ```json
 {
   "success": true,
-  "requestId": "...",
+  "requestId": "…",
   "data": {
     "beers_queued": 25,
     "quota": {
-      "daily": { "used": 12, "limit": 500, "remaining": 488 },
-      "monthly": { "used": 42, "limit": 2000, "remaining": 1958 }
+      "daily": { "used": 45, "limit": 500, "remaining": 455 },
+      "monthly": { "used": 1200, "limit": 2000, "remaining": 800 }
     },
     "enabled": true,
     "filters": { "exclude_failures": false },
@@ -341,7 +356,7 @@ Manually trigger enrichment processing for beers missing ABV.
 Trigger description cleanup. One run every 5 minutes (dry runs are exempt). A run claims the window in one conditional `system_state` write just before it queues anything, so concurrent triggers cannot both run; a preview, a dry run, or a run that finds nothing to clean does not start it. A refused run gets 429 `OPERATION_IN_PROGRESS` with a `Retry-After` header and `error.retry_after_seconds`.
 
 **JSON Body:**
-- `mode` (required) - `missing`: beers never cleaned and not yet queued. `all`: beers whose cleaned text came from legacy cleanup or an older `CLEANUP_VERSION`. Their current cleaned text keeps being served until the re-clean rewrites it.
+- `mode` (required) - `missing`: beers never cleaned and not yet queued. `all`: beers with a nonempty original description whose cleanup version is NULL (legacy cleanup, or never cleaned) or older than `CLEANUP_VERSION`. Any current cleaned text keeps being served until the re-clean rewrites it.
 - `limit` (optional) - Max beers per run, 1-500 (default: 500). Repeat `all` runs to work through the rest; re-cleaned beers stop matching.
 - `dry_run` (optional) - Report counts without queueing
 - `confirm` (required for `all` unless `dry_run`) - Without it, `all` returns `CONFIRMATION_REQUIRED` with `preview.beers_would_reset`
@@ -369,27 +384,40 @@ To re-clean every description after changing cleanup rules: bump `CLEANUP_VERSIO
 List dead letter queue messages.
 
 **Query Parameters:**
-- `status` (optional) - Filter by status: `pending`, `replayed`, `acknowledged`
-- `limit` (optional) - Max messages (default: 50)
-- `cursor` (optional) - Pagination cursor
+- `status` (optional) - `pending` (default), `replaying`, `replayed`, `acknowledged` or `all`
+- `beer_id` (optional) - Only entries for this beer
+- `limit` (optional) - Max messages, 1-100 (default: 50)
+- `cursor` (optional) - `next_cursor` from the previous page
+- `include_raw` (optional) - `true` adds each entry's `raw_message`
 
 **Response:**
 ```json
 {
-  "messages": [
-    {
-      "id": 1,
-      "message_id": "abc123",
-      "beer_id": "12345",
-      "beer_name": "Failed Beer",
-      "status": "pending",
-      "failure_reason": "Perplexity API timeout",
-      "failed_at": 1704067200000,
-      "replay_count": 0
-    }
-  ],
-  "cursor": "eyJpZCI6MX0",
-  "has_more": true
+  "success": true,
+  "requestId": "…",
+  "data": {
+    "messages": [
+      {
+        "id": 1,
+        "message_id": "abc123",
+        "beer_id": "12345",
+        "beer_name": "Failed Beer",
+        "brewer": "Local Brewery",
+        "failed_at": 1704067200000,
+        "failure_count": 3,
+        "failure_reason": "Perplexity API timeout",
+        "source_queue": "beer-enrichment-dlq",
+        "status": "pending",
+        "replay_count": 0,
+        "replayed_at": null,
+        "acknowledged_at": null
+      }
+    ],
+    "total_count": 15,
+    "limit": 50,
+    "next_cursor": null,
+    "has_more": false
+  }
 }
 ```
 
@@ -400,15 +428,14 @@ Get DLQ statistics.
 **Response:**
 ```json
 {
-  "total": 15,
-  "by_status": {
-    "pending": 10,
-    "replayed": 3,
-    "acknowledged": 2
-  },
-  "by_source": {
-    "beer-enrichment": 12,
-    "description-cleanup": 3
+  "success": true,
+  "requestId": "…",
+  "data": {
+    "by_status": { "pending": 10, "replaying": 0, "replayed": 3, "acknowledged": 2 },
+    "oldest_pending_age_hours": 4.5,
+    "top_failing_brewers": [{ "brewer": "Local Brewery", "count": 3 }],
+    "repeat_failures": [{ "beer_id": "12345", "beer_name": "Failed Beer", "replay_count": 2 }],
+    "last_24h": { "replayed_24h": 1, "acknowledged_24h": 0, "new_failures_24h": 10 }
   }
 }
 ```
@@ -457,8 +484,10 @@ entry is not re-sent until you replay it again.
 ### POST /admin/dlq/acknowledge
 
 Acknowledge (dismiss) pending messages without replaying them. Only
-`pending` entries change; `failed_count` counts the requested ids that were
-not pending.
+`pending` entries change. `failed_count` is `requested_count` minus
+`acknowledged_count`: ids that were not found or not pending, and repeats of an
+id in the request (`[1, 1]` for one pending entry gives `acknowledged_count: 1`,
+`failed_count: 1`).
 
 **Request Body:** (`ids` are DLQ row ids, at most 100)
 ```json
@@ -484,22 +513,63 @@ not pending.
 
 ## Error Responses
 
-All errors return JSON with `error` field:
+Public endpoints return a flat JSON error with `error` and, usually, `requestId`:
 
 ```json
 {
   "error": "Rate limit exceeded",
-  "retry_after": 45
+  "requestId": "…"
 }
 ```
+
+Admin handlers mostly use a nested shape:
+
+```json
+{
+  "success": false,
+  "error": { "message": "Failed to retrieve DLQ messages", "code": "DB_ERROR" },
+  "requestId": "…"
+}
+```
+
+A failed admin authentication (status 403) is flat. Body problems depend on
+where they fail:
+
+- **Shared body reader** (`src/utils/body.ts`), used by `POST /beers/batch`,
+  `POST /beers/sync`, `POST /usage` and every admin endpoint that takes a body.
+  Its errors are always nested and carry `error.code`: `415`
+  `UNSUPPORTED_MEDIA_TYPE` (`Content-Type` is not `application/json`), `413`
+  `PAYLOAD_TOO_LARGE` (declared or streamed size over the limit) and `400`
+  `INVALID_JSON` (empty, unreadable or malformed body). Malformed JSON is
+  therefore nested on all of those routes. `POST /admin/enrich/trigger` alone
+  treats a completely empty body as "no options" instead of `INVALID_JSON`.
+  ```json
+  {
+    "success": false,
+    "error": { "message": "Request body is not valid JSON", "code": "INVALID_JSON" },
+    "requestId": "…"
+  }
+  ```
+- **Schema failures after the body parsed** keep each route's own shape. Flat:
+  `POST /beers/batch` (`{"error": "ids array required"}`), `POST /beers/sync`
+  (`{"error": "beers array required"}`), `POST /usage`
+  (`{"error": "Invalid usage report"}`) and `POST /admin/enrich/trigger`
+  (`{"error": "Invalid request body"}`, for example for `{"limit": 0}`), each
+  with `requestId`. Nested: `POST /admin/cleanup/trigger`, and
+  `POST /admin/dlq/replay` and `/acknowledge` (`INVALID_REQUEST`), as is a bad
+  `cursor` on `GET /admin/dlq`. One exception: an empty JSON array (`[]`) sent
+  to `POST /admin/enrich/trigger` currently returns a nested 500
+  `TRIGGER_ERROR` instead of the flat 400.
+
+Check the `error` field's type before reading it.
 
 ### Common Status Codes
 - `400` - Bad request (missing params, invalid input)
 - `401` - Unauthorized (missing or invalid API key)
-- `403` - Forbidden (not admin for admin endpoints)
+- `403` - Forbidden (missing or wrong `X-Admin-Secret` on admin endpoints; `fresh=true` on `GET /beers` without admin credentials)
 - `429` - Rate limit exceeded
 - `500` - Internal server error
-- `503` - Service unavailable (quota exhausted)
+- `503` - Temporarily unavailable (D1 or the rate limiter failed; retry later)
 
 ---
 
@@ -514,5 +584,6 @@ All errors return JSON with `error` field:
 - `GET /reports/usage` is outside it too: 60 per minute in one `reports:usage`
   bucket, checked only after the report token, so the app's API key alone
   can't spend it.
+- `POST /beers/sync` has its own 10 per minute bucket
 - Returns `429` with `Retry-After` header when exceeded
-- Check remaining quota in `/health` response
+- Enrichment quota (not the request limit) is in the `/health` response
