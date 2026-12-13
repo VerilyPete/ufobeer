@@ -546,21 +546,24 @@ describe('GET /beers fresh=true admin gate', () => {
     });
   }
 
-  it('returns 403 when fresh=true is requested with no API key at all', async () => {
+  it('returns 401 when fresh=true is requested with no API key at all', async () => {
     const { db, first } = createSequencedDbMock();
     first.mockResolvedValueOnce({ request_count: 1 }); // pre-auth limiter
+    vi.mocked(validateApiKey).mockResolvedValueOnce({ valid: false, apiKeyHash: null });
     const env = createMockEnv({ db });
     const ctx = createMockCtx();
 
     const response = await worker.fetch(createFreshRequest(), env, ctx);
 
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(401);
+    expect(authorizeAdmin).not.toHaveBeenCalled();
     expect(handleBeerList).not.toHaveBeenCalled();
   });
 
   it('returns 403 when fresh=true is requested with a plain app key (no admin secret)', async () => {
     const { db, first } = createSequencedDbMock();
     first.mockResolvedValueOnce({ request_count: 1 }); // pre-auth limiter
+    vi.mocked(validateApiKey).mockResolvedValueOnce({ valid: true, apiKeyHash: 'hash-app' });
     const env = createMockEnv({ db });
     const ctx = createMockCtx();
 
