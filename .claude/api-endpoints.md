@@ -2,7 +2,10 @@
 
 ## Authentication
 
-All endpoints require `X-API-Key` header. Admin endpoints require the admin API key.
+Send `X-API-Key` on every request except `GET /health` and `GET /livez`, which
+need no credentials. Admin endpoints (`/admin/*`) need `X-API-Key` **and** the
+admin secret in an `X-Admin-Secret` header; a missing or wrong secret is a 403.
+`GET /reports/usage` also needs `Authorization: Bearer <USAGE_REPORT_TOKEN>`.
 
 ```bash
 curl -H "X-API-Key: $API_KEY" "https://api.ufobeer.app/beers?sid=13879"
@@ -63,25 +66,31 @@ Fetch beers from Flying Saucer with enrichment data.
 
 Batch lookup enrichment data for multiple beers.
 
-**Request Body:**
+**Request Body:** (at most 100 ids, `BATCH_MAX_IDS`; more is a 400, not truncated)
 ```json
 {
-  "beers": [
-    { "id": "12345", "brew_name": "Hazy IPA", "brewer": "Local Brewery" },
-    { "id": "12346", "brew_name": "Pilsner", "brewer": "Czech Brewery" }
-  ]
+  "ids": ["12345", "12346"]
 }
 ```
 
-**Response:**
+**Response:** `enrichments` is keyed by the ids found; `missing` lists the rest.
+Shared `X-Enrichment-Sources` rules apply to `enrichment_source`.
 ```json
 {
-  "results": [
-    { "id": "12345", "abv": 6.5, "confidence": 0.9 },
-    { "id": "12346", "abv": 4.8, "confidence": 0.7 }
-  ],
-  "enriched_count": 2,
-  "not_found_count": 0
+  "enrichments": {
+    "12345": {
+      "enriched_abv": 6.5,
+      "enrichment_confidence": 0.9,
+      "enrichment_source": "perplexity",
+      "is_verified": false,
+      "brew_description": "A juicy, hazy IPA with notes of citrus...",
+      "has_cleaned_description": true
+    }
+  },
+  "missing": ["12346"],
+  "requested_count": 2,
+  "truncated": false,
+  "requestId": "…"
 }
 ```
 
@@ -278,24 +287,21 @@ budget spent. A 204 tells the client to delete the batch.
 
 ### GET /health
 
-Health check with quota status.
+Health check with quota status. No credentials needed; it is still covered by
+the 30/min pre-auth per-IP limit. `GET /livez` is a cheaper probe that touches
+no D1 and returns `{"status": "ok"}`.
 
-**Response:**
+**Response:** `200`, or `503` with
+`{"status": "error", "database": "disconnected", "error": "Database connection failed"}`
+when D1 is unreachable.
 ```json
 {
-  "status": "healthy",
-  "quotas": {
-    "enrichment": {
-      "daily_used": 45,
-      "daily_limit": 500,
-      "monthly_used": 1200,
-      "monthly_limit": 2000
-    }
-  },
-  "rate_limit": {
-    "remaining": 55,
-    "limit": 60,
-    "reset_at": 1704067260000
+  "status": "ok",
+  "database": "connected",
+  "enrichment": {
+    "enabled": true,
+    "daily": { "used": 45, "limit": 500, "remaining": 455 },
+    "monthly": { "used": 1200, "limit": 2000, "remaining": 800 }
   }
 }
 ```
@@ -304,20 +310,32 @@ Health check with quota status.
 
 ## Admin Endpoints
 
-All admin endpoints require the admin API key.
+All admin endpoints need `X-API-Key` and `X-Admin-Secret` (403 without a valid secret).
 
 ### POST /admin/enrich/trigger
 
 Manually trigger enrichment processing for beers missing ABV.
 
 **Query Parameters:**
-- `limit` (optional) - Max beers to process (default: 50)
+JSON body (optional, may be empty; unknown fields are a 400):
+- `limit` (optional) - Max beers to queue, 1-100 (default: 50)
+- `exclude_failures` (optional) - Skip beers with a pending DLQ entry (default: false)
 
-**Response:**
+**Response:** `skip_reason` appears only when nothing was queued for that reason:
+`kill_switch`, `daily_limit`, `monthly_limit` or `no_eligible_beers`.
 ```json
 {
-  "queued": 25,
-  "message": "Queued 25 beers for enrichment"
+  "success": true,
+  "requestId": "…",
+  "data": {
+    "beers_queued": 25,
+    "quota": {
+      "daily": { "used": 45, "limit": 500, "remaining": 455 },
+      "monthly": { "used": 1200, "limit": 2000, "remaining": 800 }
+    },
+    "enabled": true,
+    "filters": { "exclude_failures": false }
+  }
 }
 ```
 
@@ -354,27 +372,40 @@ To re-clean every description after changing cleanup rules: bump `CLEANUP_VERSIO
 List dead letter queue messages.
 
 **Query Parameters:**
-- `status` (optional) - Filter by status: `pending`, `replayed`, `acknowledged`
-- `limit` (optional) - Max messages (default: 50)
-- `cursor` (optional) - Pagination cursor
+- `status` (optional) - `pending` (default), `replaying`, `replayed`, `acknowledged` or `all`
+- `beer_id` (optional) - Only entries for this beer
+- `limit` (optional) - Max messages, 1-100 (default: 50)
+- `cursor` (optional) - `next_cursor` from the previous page
+- `include_raw` (optional) - `true` adds each entry's `raw_message`
 
 **Response:**
 ```json
 {
-  "messages": [
-    {
-      "id": 1,
-      "message_id": "abc123",
-      "beer_id": "12345",
-      "beer_name": "Failed Beer",
-      "status": "pending",
-      "failure_reason": "Perplexity API timeout",
-      "failed_at": 1704067200000,
-      "replay_count": 0
-    }
-  ],
-  "cursor": "eyJpZCI6MX0",
-  "has_more": true
+  "success": true,
+  "requestId": "…",
+  "data": {
+    "messages": [
+      {
+        "id": 1,
+        "message_id": "abc123",
+        "beer_id": "12345",
+        "beer_name": "Failed Beer",
+        "brewer": "Local Brewery",
+        "failed_at": 1704067200000,
+        "failure_count": 3,
+        "failure_reason": "Perplexity API timeout",
+        "source_queue": "beer-enrichment",
+        "status": "pending",
+        "replay_count": 0,
+        "replayed_at": null,
+        "acknowledged_at": null
+      }
+    ],
+    "total_count": 15,
+    "limit": 50,
+    "next_cursor": "eyJpZCI6MX0",
+    "has_more": true
+  }
 }
 ```
 
@@ -385,15 +416,14 @@ Get DLQ statistics.
 **Response:**
 ```json
 {
-  "total": 15,
-  "by_status": {
-    "pending": 10,
-    "replayed": 3,
-    "acknowledged": 2
-  },
-  "by_source": {
-    "beer-enrichment": 12,
-    "description-cleanup": 3
+  "success": true,
+  "requestId": "…",
+  "data": {
+    "by_status": { "pending": 10, "replaying": 0, "replayed": 3, "acknowledged": 2 },
+    "oldest_pending_age_hours": 4.5,
+    "top_failing_brewers": [{ "brewer": "Local Brewery", "count": 3 }],
+    "repeat_failures": [{ "beer_id": "12345", "beer_name": "Failed Beer", "replay_count": 2 }],
+    "last_24h": { "replayed_24h": 1, "acknowledged_24h": 0, "new_failures_24h": 2 }
   }
 }
 ```
@@ -469,22 +499,34 @@ not pending.
 
 ## Error Responses
 
-All errors return JSON with `error` field:
+Public endpoints return a flat JSON error with `error` and, usually, `requestId`:
 
 ```json
 {
   "error": "Rate limit exceeded",
-  "retry_after": 45
+  "requestId": "…"
 }
 ```
+
+Admin handlers use a nested shape:
+
+```json
+{
+  "success": false,
+  "error": { "message": "Failed to retrieve DLQ messages", "code": "DB_ERROR" },
+  "requestId": "…"
+}
+```
+
+A failed admin authentication is the flat shape with status 403.
 
 ### Common Status Codes
 - `400` - Bad request (missing params, invalid input)
 - `401` - Unauthorized (missing or invalid API key)
-- `403` - Forbidden (not admin for admin endpoints)
+- `403` - Forbidden (missing or wrong `X-Admin-Secret` on admin endpoints; `fresh=true` on `GET /beers` without admin credentials)
 - `429` - Rate limit exceeded
 - `500` - Internal server error
-- `503` - Service unavailable (quota exhausted)
+- `503` - Temporarily unavailable (D1 or the rate limiter failed; retry later)
 
 ---
 
@@ -499,5 +541,6 @@ All errors return JSON with `error` field:
 - `GET /reports/usage` is outside it too: 60 per minute in one `reports:usage`
   bucket, checked only after the report token, so the app's API key alone
   can't spend it.
+- `POST /beers/sync` has its own 10 per minute bucket
 - Returns `429` with `Retry-After` header when exceeded
-- Check remaining quota in `/health` response
+- Enrichment quota (not the request limit) is in the `/health` response
