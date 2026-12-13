@@ -149,3 +149,92 @@ describe('a known path with the wrong method', () => {
     expect(response.status).toBe(404);
   });
 });
+
+describe('GET /beers?fresh=true after admin authorization', () => {
+  const ADMIN_HEADERS = { 'X-API-Key': API_KEY, 'X-Admin-Secret': ADMIN_SECRET };
+  const taplist = [{ id: 'beer-1', brew_name: 'Pecan Porter', brewer: '(512) Brewing Co.' }];
+
+  const stubUpstream = (mode: 'taplist' | 'down'): void => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => mode === 'taplist'
+      ? Response.json([{ store_info: 'x' }, { brewInStock: taplist }])
+      : Response.json({ error: 'unavailable' }, { status: 503 }));
+  };
+
+  const freshRow = async (): Promise<{ readonly status_code: number; readonly outcome: unknown }> => {
+    const rows = await adminAuditRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ path: 'beers_fresh' });
+    return { status_code: rows[0]?.status_code ?? 0, outcome: JSON.parse(rows[0]?.error ?? '{}').outcome };
+  };
+
+  const firstEtag = async (): Promise<string> => {
+    stubUpstream('taplist');
+    const response = await quietly(() => invoke('/beers?sid=13879&fresh=true', { headers: ADMIN_HEADERS }));
+    vi.restoreAllMocks();
+    await env.DB.prepare("DELETE FROM audit_log WHERE method = 'ADMIN'").run();
+    return response.headers.get('ETag') ?? '';
+  };
+
+  it('records a missing sid as a failed 400', async () => {
+    const response = await invoke('/beers?fresh=true', { headers: ADMIN_HEADERS });
+
+    expect(response.status).toBe(400);
+    expect(await freshRow()).toEqual({ status_code: 400, outcome: 'failed' });
+  });
+
+  it('records an invalid store as a failed 400', async () => {
+    const response = await invoke('/beers?sid=99999&fresh=true', { headers: ADMIN_HEADERS });
+
+    expect(response.status).toBe(400);
+    expect(await freshRow()).toEqual({ status_code: 400, outcome: 'failed' });
+  });
+
+  it('records a rate-limited request as a failed 429', async () => {
+    const limitedEnv: Env = { ...testEnv, RATE_LIMIT_RPM: '1' };
+    const call = async (path: string): Promise<Response> => {
+      const ctx = createExecutionContext();
+      const response = await worker.fetch(new Request(`https://api.ufobeer.app${path}`, {
+        headers: { 'CF-Connecting-IP': CLIENT_IP, ...ADMIN_HEADERS },
+      }), limitedEnv, ctx);
+      await waitOnExecutionContext(ctx);
+      return response;
+    };
+    await call('/beers');
+
+    const response = await call('/beers?sid=13879&fresh=true');
+
+    expect(response.status).toBe(429);
+    expect(await freshRow()).toEqual({ status_code: 429, outcome: 'failed' });
+  });
+
+  it('records a failed refresh served from stale data as failed, with the 200 it returned', async () => {
+    await firstEtag();
+    stubUpstream('down');
+
+    const response = await quietly(() => invoke('/beers?sid=13879&fresh=true', { headers: ADMIN_HEADERS }));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ source: 'stale' });
+    expect(await freshRow()).toEqual({ status_code: 200, outcome: 'failed' });
+  });
+
+  it('records a 304 produced by a successful refetch as success', async () => {
+    const etag = await firstEtag();
+    stubUpstream('taplist');
+
+    const response = await quietly(() => invoke('/beers?sid=13879&fresh=true', { headers: { ...ADMIN_HEADERS, 'If-None-Match': etag } }));
+
+    expect(response.status).toBe(304);
+    expect(await freshRow()).toEqual({ status_code: 304, outcome: 'success' });
+  });
+
+  it('records a 304 served from stale data after a failed refetch as failed', async () => {
+    const etag = await firstEtag();
+    stubUpstream('down');
+
+    const response = await quietly(() => invoke('/beers?sid=13879&fresh=true', { headers: { ...ADMIN_HEADERS, 'If-None-Match': etag } }));
+
+    expect(response.status).toBe(304);
+    expect(await freshRow()).toEqual({ status_code: 304, outcome: 'failed' });
+  });
+});
