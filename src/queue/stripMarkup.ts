@@ -17,7 +17,8 @@ const ATTRIBUTE_NAME_CHARACTER = /[\w:.-]/;
 const UNQUOTED_VALUE_CHARACTER = /[^\s"'<>=`]/;
 const BLOCK_TAGS: ReadonlySet<string> = new Set(['p', 'div', 'br']);
 const ELEMENT_NAME_END = /[\s/<>]/;
-const ATTRIBUTE_ASSIGNMENT = /[\w:.-]=/;
+const UNKNOWN_TAG_NAME = /^[a-z][a-z0-9_-]*$/i;
+const ATTRIBUTE_SEPARATOR = /[\s/]/;
 
 function tagName(text: string, from: number): string {
   const nameStart = text.charAt(from) === '/' ? from + 1 : from;
@@ -113,12 +114,27 @@ function elementName(text: string, from: number): string {
   return text.slice(from, skipWhile(text, from, (next) => !ELEMENT_NAME_END.test(next))).toLowerCase();
 }
 
+function isAttributeValueStart(character: string): boolean {
+  return isQuote(character) || UNQUOTED_VALUE_CHARACTER.test(character);
+}
+
+function startsWithAssignment(text: string, from: number): boolean {
+  const nameEnd = skipWhile(text, from, (next) => !ELEMENT_NAME_END.test(next));
+  if (!UNKNOWN_TAG_NAME.test(text.slice(from, nameEnd))) return false;
+  const attributeStart = skipWhile(text, nameEnd, (next) => ATTRIBUTE_SEPARATOR.test(next));
+  if (attributeStart === nameEnd || !ATTRIBUTE_NAME_START.test(text.charAt(attributeStart))) return false;
+  const attributeEnd = skipWhile(text, attributeStart + 1, (next) => ATTRIBUTE_NAME_CHARACTER.test(next));
+  const equals = skipWhile(text, attributeEnd, isWhitespace);
+  if (text.charAt(equals) !== '=') return false;
+  return isAttributeValueStart(text.charAt(skipWhile(text, equals + 1, isWhitespace)));
+}
+
 function isUnclosedTag(text: string, from: number, end: number): boolean {
   if (!LETTER.test(text.charAt(from))) return true;
   if (HTML_ELEMENT_NAMES.has(elementName(text, from))) return true;
   const nextOpen = text.indexOf('<', from);
   if (nextOpen !== -1 && nextOpen < end) return true;
-  return ATTRIBUTE_ASSIGNMENT.test(text.slice(from, end));
+  return startsWithAssignment(text, from);
 }
 
 function endOfBogusMarkup(text: string, from: number): number | undefined {
@@ -161,10 +177,11 @@ function consumeMarkup(text: string, afterOpen: number, kept: string[], checked:
  * check never reads text an earlier check read; a tag whose check would start
  * there ends at that `>`. A tag with no closing `>` is removed up to the next
  * `<` that is outside quotes, or to the end, when it is a closing tag or
- * declaration, when its name is an HTML element, when it contains a name
- * followed directly by `=`, or when a quoted value carries it past a `<`;
- * otherwise its `<` is text (`Malt<Hops`, `x<y`). A `<` left behind by a removed tag joins the text after it, so it
- * is looked at again. Block tags (p, div, br) leave a space.
+ * declaration, when its name is an HTML element, when an attribute
+ * assignment (`name=value`, spaces allowed around `=`) directly follows its
+ * name, or when a quoted value carries it past a `<`; otherwise its `<` is
+ * text (`Malt<Hops`, `x<y`, `Malt<Hops. IBU=45`). A `<` left behind by a
+ * removed tag joins the text after it, so it is looked at again. Block tags (p, div, br) leave a space.
  */
 export function stripMarkup(text: string): string {
   const kept: string[] = [];
