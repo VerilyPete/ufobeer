@@ -502,6 +502,28 @@ describe('reserveEmailSlot: sends made while KV failed reach the recovered windo
   });
 });
 
+describe('reserveEmailSlot: a full window this isolate remembers after KV holds another window', () => {
+  it('counts the reservation in the window KV holds, as main does, so isolates whose writes fail stay under it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const isolateA = await loadIsolate();
+    const isolateB = await loadIsolate();
+    const isolateC = await loadIsolate();
+    const store = makeModalStore();
+    const reserve = reserverFor(store);
+
+    const filled = [await reserve(isolateA, 0, HEALTHY), await reserve(isolateA, 1, HEALTHY), await reserve(isolateA, 2, HEALTHY)];
+    store.data.set('email-cap:window', JSON.stringify({ windowStart: 3 * SECOND, count: 2 }));
+    const results = [
+      await reserve(isolateA, 3, HEALTHY),
+      await reserve(isolateB, 4, WRITE_FAILS),
+      await reserve(isolateC, 5, WRITE_FAILS),
+    ];
+
+    expect(filled).toEqual([true, true, true]);
+    expect(results).toEqual([true, false, false]);
+  });
+});
+
 describe('reserveEmailSlot: stored windows that start in the future', () => {
   it('keeps the stored start when it counts a reservation in a stored window', async () => {
     const isolate = await loadIsolate();
