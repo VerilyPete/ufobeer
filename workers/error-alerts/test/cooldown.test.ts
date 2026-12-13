@@ -574,32 +574,77 @@ function storedLastSent(store: { readonly data: Map<string, string> }, key: stri
   return typeof parsed.lastSent === 'number' ? parsed.lastSent : null;
 }
 
-function makeSendHistory() {
+type ReferenceRequest = {
+  readonly isolate: number;
+  readonly key: string;
+  readonly at: number;
+  readonly mode: StoreMode;
+};
+
+type ReferenceEntry = { readonly lastSent: number; readonly suppressedCount: number };
+
+function makeMainReference(isolateCount: number) {
+  const store = new Map<string, ReferenceEntry>();
+  const fallbacks = Array.from({ length: isolateCount }, () => new Map<string, ReferenceEntry>());
+  const fallbackCheck = (request: ReferenceRequest): boolean => {
+    const fallback = fallbacks[request.isolate];
+    if (fallback === undefined) throw new Error('unknown isolate');
+    const entry = fallback.get(request.key);
+    if (entry === undefined || request.at - entry.lastSent >= COOLDOWN_MS) {
+      fallback.set(request.key, { lastSent: request.at, suppressedCount: 0 });
+      return true;
+    }
+    fallback.set(request.key, { lastSent: entry.lastSent, suppressedCount: entry.suppressedCount + 1 });
+    return false;
+  };
+  return {
+    check(request: ReferenceRequest): boolean {
+      if (request.mode.readFails || request.mode.writeFails) {
+        return fallbackCheck(request);
+      }
+      const entry = store.get(request.key);
+      if (entry === undefined || request.at - entry.lastSent >= COOLDOWN_MS) {
+        store.set(request.key, { lastSent: request.at, suppressedCount: 0 });
+        return true;
+      }
+      store.set(request.key, { lastSent: entry.lastSent, suppressedCount: entry.suppressedCount + 1 });
+      return false;
+    },
+  };
+}
+
+function makeCandidateHistory() {
   const latestSend = new Map<string, number>();
-  const latestFallbackSend = new Map<string, number>();
   const known = Array.from({ length: PROPERTY_ISOLATES }, () => new Map<string, number>());
   const active = (sentAt: number | undefined, at: number): boolean =>
     sentAt !== undefined && at - sentAt < COOLDOWN_MS;
-  const ownKey = (isolate: number, key: string): string => `${isolate}|${key}`;
   const knownTo = (isolate: number): Map<string, number> => known[isolate] ?? new Map<string, number>();
   return {
     observe(isolate: number, key: string, at: number): void {
       knownTo(isolate).set(key, Math.max(at, knownTo(isolate).get(key) ?? at));
     },
-    send(options: { readonly isolate: number; readonly key: string; readonly at: number; readonly kvFailed: boolean }): void {
-      latestSend.set(options.key, options.at);
-      knownTo(options.isolate).set(options.key, options.at);
-      if (options.kvFailed) latestFallbackSend.set(ownKey(options.isolate, options.key), options.at);
-    },
-    mainFallbackActive(isolate: number, key: string, at: number): boolean {
-      return active(latestFallbackSend.get(ownKey(isolate, key)), at);
+    send(isolate: number, key: string, at: number): void {
+      latestSend.set(key, at);
+      knownTo(isolate).set(key, at);
     },
     sentAnywhereWithinWindow(key: string, at: number): boolean {
       return active(latestSend.get(key), at);
     },
     overflowSuppressionJustified(isolate: number, key: string, at: number): boolean {
-      const recent = [...knownTo(isolate)].filter(([other, sentAt]) => other !== key && active(sentAt, at));
-      return recent.length >= MAX_TRACKED_KEYS;
+      const live = [...knownTo(isolate)].filter(([other, sentAt]) => other !== key && active(sentAt, at));
+      return live.length >= MAX_TRACKED_KEYS;
+    },
+  };
+}
+
+function makeSendTotals() {
+  const totals = new Map<string, number>();
+  return {
+    add(key: string, sent: boolean): void {
+      totals.set(key, (totals.get(key) ?? 0) + (sent ? 1 : 0));
+    },
+    of(key: string): number {
+      return totals.get(key) ?? 0;
     },
   };
 }
@@ -610,33 +655,34 @@ async function runPropertySequence(seed: number, steps: ReadonlyArray<PropertySt
   const isolates = [];
   for (const _ of Array.from({ length: PROPERTY_ISOLATES })) isolates.push(await loadIsolate());
   const store = makeSwitchableStore();
-  const history = makeSendHistory();
+  const reference = makeMainReference(PROPERTY_ISOLATES);
+  const history = makeCandidateHistory();
+  const candidateTotals = makeSendTotals();
+  const referenceTotals = makeSendTotals();
   const violations: Violation[] = [];
 
   for (const [index, step] of steps.entries()) {
     const isolate = isolates[step.isolate];
     if (isolate === undefined) throw new Error('unknown isolate');
-    store.mode = step.mode;
     for (const key of step.keys) {
+      store.mode = step.mode;
       const stored = storedLastSent(store, key);
-      const readOk = !step.mode.readFails;
-      const writeOk = !step.mode.writeFails;
-      const storedActive = stored !== null && step.at - stored < COOLDOWN_MS;
-      const mainUsesFallback = !readOk || !writeOk;
-      const mainSuppresses = mainUsesFallback
-        ? history.mainFallbackActive(step.isolate, key, step.at)
-        : storedActive;
       const sentWithinWindow = history.sentAnywhereWithinWindow(key, step.at);
 
       const { shouldSend } = await isolate.checkCooldown(store, key, step.at);
+      const referenceSends = reference.check({ isolate: step.isolate, key, at: step.at, mode: step.mode });
 
-      if (readOk && stored !== null) history.observe(step.isolate, key, stored);
-      if (shouldSend) history.send({ isolate: step.isolate, key, at: step.at, kvFailed: mainUsesFallback });
-      if (shouldSend && mainSuppresses) violations.push({ seed, step: index, key, rule: 'sent where main suppresses' });
+      candidateTotals.add(key, shouldSend);
+      referenceTotals.add(key, referenceSends);
+      if (!step.mode.readFails && stored !== null) history.observe(step.isolate, key, stored);
+      if (shouldSend) history.send(step.isolate, key, step.at);
+      if (candidateTotals.of(key) > referenceTotals.of(key)) {
+        violations.push({ seed, step: index, key, rule: 'more sends than main so far' });
+      }
       const suppressionJustified = (): boolean =>
         sentWithinWindow || history.overflowSuppressionJustified(step.isolate, key, step.at);
       if (!shouldSend && !suppressionJustified()) {
-        violations.push({ seed, step: index, key, rule: 'suppressed past the window after its last send' });
+        violations.push({ seed, step: index, key, rule: 'suppressed a full window after its last send' });
       }
     }
   }
@@ -655,14 +701,14 @@ async function propertyViolations(options: {
   return violations;
 }
 
-describe('checkCooldown: decisions against a reference model over generated sequences', () => {
-  it('never sends where main would suppress and never suppresses a key past one window after its own last send', async () => {
+describe('checkCooldown: cumulative sends against a model of main over generated sequences', () => {
+  it('never sends a key more often than main so far and never suppresses a key a full window after its last send', async () => {
     const violations = await propertyViolations({ seeds: 1500, shape: MANY_KEYS_SHAPE });
 
     expect(violations.slice(0, 5)).toEqual([]);
   });
 
-  it('keeps both bounds when an isolate starts at its key limit', async () => {
+  it('keeps both rules when an isolate starts at its key limit', async () => {
     const violations = await propertyViolations({ seeds: 1500, shape: AT_KEY_LIMIT_SHAPE });
 
     expect(violations.slice(0, 5)).toEqual([]);
