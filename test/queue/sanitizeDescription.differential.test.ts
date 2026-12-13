@@ -244,9 +244,16 @@ const containsElementOpening = (text: string): boolean =>
   Array.from({ length: text.length }, (_, position) => position)
     .some((position) => text.charAt(position) === '<' && isElementOpening(text, position));
 
+const withoutElementOpeningsAtEnd = (text: string): string => {
+  const opening = /<([a-z0-9]+)$/i.exec(text);
+  return opening !== null && HTML_ELEMENT_NAMES.has((opening[1] ?? '').toLowerCase())
+    ? withoutElementOpeningsAtEnd(text.slice(0, opening.index))
+    : text;
+};
+
 const expectedFromReference = (reference: string): string => {
   const tag = firstUnclosedElementTag(reference);
-  return tag === null ? reference : reference.slice(0, tag).trimEnd();
+  return tag === null ? reference : withoutElementOpeningsAtEnd(reference.slice(0, tag)).trimEnd();
 };
 
 describe('sanitizeDescription against the pre-change reference', () => {

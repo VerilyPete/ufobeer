@@ -1,63 +1,67 @@
-/**
- * Deterministic sanitization of raw beer description text.
- *
- * @module queue/sanitizeDescription
- */
-
 import { MAX_CLEANED_OUTPUT_LENGTH } from '../constants';
+import { HTML_ELEMENT_NAMES } from './htmlElements';
 import { repairMojibake } from './mojibake';
-import { stripMarkup } from './stripMarkup';
-import { encodeQuote, isQuoteStandIn, removeQuoteStandIns, restoreEncodedQuotes } from './encodedQuotes';
 
-/** C0 control characters and DEL, excluding \t \n \r which are legitimate
- * in free-form beer descriptions, and \v \f which the whitespace collapse
- * turns into a space. */
-// Built from numeric char codes (rather than a regex literal with hex
-// escapes) to keep this file's raw bytes unambiguous: C0 controls
-// (0x00-0x1F) minus tab/newline/carriage-return (legitimate in
-// free-form descriptions) and vertical tab/form feed (read as spaces),
-// plus DEL (0x7F).
-const CONTROL_CHAR_CODES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 127];
-const ESCAPED_QUOTE = new RegExp(`\\\\(['"${encodeQuote('"')}${encodeQuote("'")}])`, 'g');
-const CONTROL_CHAR_PATTERN = new RegExp('[' + CONTROL_CHAR_CODES.map((c) => String.fromCharCode(c)).join('') + ']');
+const CONTROL_CHAR_CODES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 127];
+const CONTROL_CHARS = new RegExp('[' + CONTROL_CHAR_CODES.map((c) => String.fromCharCode(c)).join('') + ']', 'g');
+const ENTITY = /&(#x[0-9a-f]+|#\d+|[a-z]+);/gi;
+const NAMED_ENTITIES: Readonly<Record<string, string>> = {
+  amp: '&', nbsp: '\u00a0', quot: '"', apos: "'", lt: '<', gt: '>',
+  rsquo: '\u2019', lsquo: '\u2018', rdquo: '\u201d', ldquo: '\u201c', ndash: '\u2013', mdash: '\u2014',
+};
+const BLOCK_TAG = /<\/?(?:p|div|br)\b[^>]*>/gi;
+const TAG = /<[^>]*>/g;
+const TAG_OPENING = /<([a-z0-9]+)(?=[\s/]|$)/gi;
 
-/**
- * Sanitize raw description text: strip HTML tags and control characters,
- * and bound length. The cleaned description is served directly to clients
- * (`handlers/beers.ts`'s
- * `enrichment?.brew_description_cleaned ?? beer.brew_description`).
- */
+const isCodePoint = (point: number): boolean =>
+  point > 0 && point <= 0x10ffff && !(point >= 0xd800 && point <= 0xdfff);
+
+const decodeEntity = (entity: string, name: string): string => {
+  if (!name.startsWith('#')) return NAMED_ENTITIES[name.toLowerCase()] ?? entity;
+  const hex = name[1]?.toLowerCase() === 'x';
+  const point = Number.parseInt(name.slice(hex ? 2 : 1), hex ? 16 : 10);
+  return isCodePoint(point) ? String.fromCodePoint(point) : entity;
+};
+
+const replaceClosedTags = (text: string, pattern: RegExp, replacement: string): string => {
+  const end = text.lastIndexOf('>') + 1;
+  return text.slice(0, end).replace(pattern, replacement) + text.slice(end);
+};
+
+const OPENING_AT_END = /<([a-z0-9]+)$/i;
+const LONGEST_OPENING = 1 + Math.max(...[...HTML_ELEMENT_NAMES].map((name) => name.length));
+
+const isElementName = (name: string | undefined): boolean => HTML_ELEMENT_NAMES.has((name ?? '').toLowerCase());
+
+const elementOpeningBefore = (text: string, index: number): number | null => {
+  const opening = OPENING_AT_END.exec(text.slice(Math.max(0, index - LONGEST_OPENING), index));
+  return opening !== null && isElementName(opening[1]) ? index - opening[0].length : null;
+};
+
+const startOfOpeningRun = (text: string, index: number): number => {
+  let start = index;
+  for (let earlier = elementOpeningBefore(text, start); earlier !== null; earlier = elementOpeningBefore(text, start)) {
+    start = earlier;
+  }
+  return start;
+};
+
+const withoutUnclosedElementTag = (text: string): string => {
+  const lastClose = text.lastIndexOf('>');
+  const opening = [...text.matchAll(TAG_OPENING)].find(
+    (match) => match.index > lastClose && isElementName(match[1]),
+  );
+  return opening === undefined ? text : text.slice(0, startOfOpeningRun(text, opening.index)).trimEnd();
+};
+
 export function sanitizeDescription(text: string): string {
-  // Decode source formatting before stripping tags so encoded markup cannot
-  // bypass sanitization. Unknown entities/escapes remain literal.
-  const entities: Record<string, string> = {
-    amp: '&', nbsp: '\u00a0', quot: '"', apos: "'", lt: '<', gt: '>',
-    rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', ndash: '–', mdash: '—',
-  };
-  const decoded = removeQuoteStandIns(text).replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (entity, name: string) => {
-    if (!name.startsWith('#')) {
-      const named = entities[name.toLowerCase()];
-      return named === undefined ? entity : encodeQuote(named);
-    }
-    const hex = name[1]?.toLowerCase() === 'x';
-    const point = Number.parseInt(name.slice(hex ? 2 : 1), hex ? 16 : 10);
-    if (!(point > 0 && point <= 0x10ffff && !(point >= 0xd800 && point <= 0xdfff))) return entity;
-    const character = String.fromCodePoint(point);
-    return isQuoteStandIn(character) ? '' : encodeQuote(character);
-  });
-  // Repair mojibake after entities are decoded, since entities can hide it
-  // ("M&#195;&#164;rzen"), and before the whitespace collapse, which would
-  // turn a mangled non-breaking space ("Â" + U+00A0) into "Â ". Repair only
-  // ever yields non-ASCII, so it cannot reintroduce markup.
-  return restoreEncodedQuotes(
-    stripMarkup(
-      repairMojibake(decoded)
-        .replace(/\\r\\n|\\[rnt]/g, ' ')
-        .replace(ESCAPED_QUOTE, '$1')
-        .replace(new RegExp(CONTROL_CHAR_PATTERN, 'g'), ''),
-    ),
-  )
+  const unescaped = repairMojibake(text.replace(ENTITY, decodeEntity))
+    .replace(/\\r\\n|\\[rnt]/g, ' ')
+    .replace(/\\(['"])/g, '$1');
+  const cleaned = replaceClosedTags(replaceClosedTags(unescaped, BLOCK_TAG, ' '), TAG, '')
     .replace(/\s+/g, ' ')
+    .replace(CONTROL_CHARS, '')
     .trim()
     .slice(0, MAX_CLEANED_OUTPUT_LENGTH);
+  return withoutUnclosedElementTag(cleaned);
 }
