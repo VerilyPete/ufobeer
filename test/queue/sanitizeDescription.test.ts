@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { sanitizeDescription } from '../../src/queue/sanitizeDescription';
+import { extractABV } from '../../src/db/helpers';
 import { scalingBudgetMs } from '../support/scaling';
 
 describe('sanitizeDescription unclosed markup', () => {
@@ -49,10 +50,41 @@ describe('sanitizeDescription a less-than sign before a word that names no eleme
     ['an element name before another tag', 'Hazy IPA <b<i>lager', 'Hazy IPA lager'],
     ['an element name in prose', 'Wait <a while', 'Wait'],
     ['an unknown name with an attribute', 'Hazy IPA <zz onclick=alert(1)', 'Hazy IPA'],
-    ['an unknown name with a later attribute', 'Hazy IPA <zz x y=1', 'Hazy IPA'],
+    ['an unknown name with an attribute and later prose', 'Hazy IPA <zz onclick=alert(1) with citrus. IBU=45.', 'Hazy IPA'],
+    ['a custom element with an attribute', 'Hazy IPA <beer-card data-id=x', 'Hazy IPA'],
+    ['a custom element with a spaced assignment', 'Hazy IPA <beer-card data-id = x', 'Hazy IPA'],
+    ['a custom element with a quoted value', "Hazy IPA <beer-card data-id='7' hidden", 'Hazy IPA'],
+    ['an unknown name with an unclosed quoted value', 'Hazy IPA <zz onclick="alert(1)', 'Hazy IPA'],
+    ['an unknown name with a second attribute', 'Hazy IPA <zz a=1 onclick=alert(1)', 'Hazy IPA'],
+    ['an upper-case unknown name with an attribute', 'Hazy IPA <ZZ ONCLICK=alert(1)', 'Hazy IPA'],
+    ['an unknown name before a slash and an attribute', 'Hazy IPA <zz/onclick=alert(1)', 'Hazy IPA'],
+    ['an unknown name with a line break before an attribute', 'Hazy IPA <zz\nonclick=alert(1)', 'Hazy IPA'],
     ['a control character hiding an element name', '<&#1;img src=x onerror=alert(1)', ''],
   ])('removes an unclosed tag that is %s', (_case, raw, expected) => {
     expect(sanitizeDescription(raw)).toBe(expected);
+  });
+
+  it.each([
+    ['an assignment in a later sentence', 'Malt<Hops. Dry hopped with Citra, 6.5% ABV. IBU=45.', 6.5],
+    ['an assignment after a percentage in a later sentence', 'Malt<Hops. 6.5% ABV, IBU=40.', 6.5],
+    ['an ABV assignment in a later sentence', 'Malt<Hops. Dry hopped with Citra. ABV=6.5%', 6.5],
+    ['a word and an assignment in the same sentence', 'Malt<Hops with IBU=45 and Citra, 6.5% ABV.', 6.5],
+    ['a comma before an assignment', 'Malt<Hops, IBU=45, 6.5% ABV.', 6.5],
+    ['two words before an assignment', 'Malt<Hops and wheat, IBU = 45. 5.2% ABV', 5.2],
+    ['a spaced gravity reading', 'Pale<Amber ale, OG = 1.060, SRM=12. 5.8% ABV.', 5.8],
+    ['readings in later sentences', 'Malt<Hops. OG = 1.060. SRM=12. ABV=6.1%', 6.1],
+    ['a colon after the word', 'Hops<Malt: ABV=6.5%, IBU=45', 6.5],
+    ['a full stop and a spaced assignment', 'Malt<Hops. IBU = 45. 6.5% ABV.', 6.5],
+    ['a full stop and an assignment right after it', 'Malt<Hops. IBU=45. 6.5% ABV.', 6.5],
+    ['a word before a later assignment', 'Hazy IPA <zz x y=1', null],
+    ['a description that opens with the word', '<Hops forward. IBU=45, ABV=7%', 7],
+    ['a slash between two words', 'Malt<Hops/Citra blend, SRM=6. 5% ABV.', 5],
+    ['a hyphenated word and a colour reading', 'Pale<Golden-hued ale with SRM = 4. 4.6% ABV.', 4.6],
+    ['an assignment after a later word', 'Smooth <Session ale: SRM=4, IBU=20, ABV=4.2%', 4.2],
+  ])('keeps the description and its ABV for %s', (_case, raw, abv) => {
+    const cleaned = sanitizeDescription(raw);
+    expect(cleaned).toBe(raw);
+    expect(extractABV(cleaned)).toBe(abv);
   });
 
   it('removes an unclosed tag whose quoted value runs past the next less-than sign', () => {
@@ -250,6 +282,10 @@ describe('sanitizeDescription cost', () => {
     ['less-than signs before plain words', 'Malt<Hops '],
     ['less-than signs between letters', 'x<y '],
     ['less-than signs before element names', '<a while '],
+    ['less-than signs before two plain words', '<zz yy '],
+    ['less-than signs before a word and an empty assignment', '<zz a = '],
+    ['less-than signs before a word and a later assignment', 'Malt<Hops. IBU=45 '],
+    ['less-than signs before a word and an assignment', '<zz a=1 '],
   ])('grows linearly with input made of %s', (_case, unit) => {
     const { grownMs, budgetMs } = scalingBudgetMs((size) => sanitizeDescription(unit.repeat(size)), 3_000);
     expect(grownMs).toBeLessThan(budgetMs);

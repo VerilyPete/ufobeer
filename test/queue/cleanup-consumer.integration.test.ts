@@ -102,6 +102,15 @@ describe('description cleanup consumer (real D1)', () => {
     expect(row).toEqual({ brew_description_cleaned: cleaned, cleanup_source: 'deterministic', abv: 6.5 });
   });
 
+  it.each([
+    ['Malt<Hops. Dry hopped with Citra, 6.5% ABV. IBU=45.', 'Malt<Hops. Dry hopped with Citra, 6.5% ABV. IBU=45.'],
+    ['Malt<Hops. 6.5% ABV, IBU=40.', 'Malt<Hops. 6.5% ABV, IBU=40.'],
+    ['Malt<Hops. Dry hopped with Citra. ABV=6.5%', 'Malt<Hops. Dry hopped with Citra. ABV=6.5%.'],
+  ])('stores the whole description %j and its ABV when an assignment follows in a later sentence', async (description, cleaned) => {
+    const { row } = await clean(description);
+    expect(row).toEqual({ brew_description_cleaned: cleaned, cleanup_source: 'deterministic', abv: 6.5 });
+  });
+
   it('stores the whole description and the unqualified ABV when a comparison precedes another percentage', async () => {
     const { row } = await clean('Session IPA (<5% ABV) with <b>Citra</b> hops. 4.2% ABV.');
     expect(row).toEqual({
