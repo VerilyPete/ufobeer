@@ -629,6 +629,19 @@ describe('reserveEmailSlot: stored values that are not a valid window', () => {
     expect(results).toEqual([true, true, true, false, false, false]);
   });
 
+  it('opens a new window at the next reservation after a stored count of negative infinity, as main does', async () => {
+    const isolate = await loadIsolate();
+    const store = storeHolding('{"windowStart":0,"count":-1e999}');
+    store.mode = HEALTHY;
+
+    const results = [];
+    for (const at of [0, SECOND, 300 * SECOND, 300 * SECOND + 1, 300 * SECOND + 2]) {
+      results.push((await isolate.reserveEmailSlot(store, at)).allowed);
+    }
+
+    expect(results).toEqual([true, true, true, true, false]);
+  });
+
   it('counts a stored count just below a whole number by the same addition as main', async () => {
     const isolateA = await loadIsolate();
     const isolateB = await loadIsolate();
