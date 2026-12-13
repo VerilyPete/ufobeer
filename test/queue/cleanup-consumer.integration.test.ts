@@ -102,6 +102,15 @@ describe('description cleanup consumer (real D1)', () => {
     expect(row).toEqual({ brew_description_cleaned: cleaned, cleanup_source: 'deterministic', abv: 6.5 });
   });
 
+  it('stores the whole description and the unqualified ABV when a comparison precedes another percentage', async () => {
+    const { row } = await clean('Session IPA (<5% ABV) with <b>Citra</b> hops. 4.2% ABV.');
+    expect(row).toEqual({
+      brew_description_cleaned: 'Session IPA (<5% ABV) with Citra hops. 4.2% ABV.',
+      cleanup_source: 'deterministic',
+      abv: 4.2,
+    });
+  });
+
   it('stores no tag opening when a control character hid the tag from the scanner', async () => {
     const { row } = await clean('A hazy IPA <&#1;img src=x onerror=alert(1)');
     expect(row?.brew_description_cleaned).toBe('A hazy IPA.');
