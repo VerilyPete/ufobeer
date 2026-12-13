@@ -8,6 +8,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { extractABV } from '../../src/db/helpers';
+import { scalingBudgetMs } from '../support/scaling';
 
 describe('extractABV', () => {
   it.each([
@@ -134,5 +135,15 @@ describe('extractABV basic notations', () => {
 
   it('returns null when there is no description', () => {
     expect(extractABV(undefined)).toBeNull();
+  });
+});
+
+describe('extractABV cost', () => {
+  it.each([
+    ['bare less-than signs', '<'],
+    ['unclosed tags', '<a '],
+  ])('grows linearly with input made of %s', (_case, unit) => {
+    const { grownMs, budgetMs } = scalingBudgetMs((size) => extractABV(unit.repeat(size)), 3_000);
+    expect(grownMs).toBeLessThan(budgetMs);
   });
 });
