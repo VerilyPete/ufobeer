@@ -374,3 +374,61 @@ describe('checkCooldown: high key cardinality', () => {
     expect(trackedKeyCountForTesting()).toBe(MAX_TRACKED_KEYS);
   });
 });
+
+async function loadIsolate(): Promise<typeof import('../src/cooldown')> {
+  vi.resetModules();
+  return import('../src/cooldown');
+}
+
+type StoreMode = { readonly readFails: boolean; readonly writeFails: boolean };
+
+function makeSwitchableStore(): CooldownStore & {
+  mode: StoreMode;
+  readonly data: Map<string, string>;
+} {
+  const data = new Map<string, string>();
+  return {
+    data,
+    mode: { readFails: false, writeFails: false },
+    async get(key: string) {
+      if (this.mode.readFails) throw new Error('KV unavailable');
+      return data.get(key) ?? null;
+    },
+    async put(key: string, value: string) {
+      if (this.mode.writeFails) throw new Error('KV unavailable');
+      data.set(key, value);
+    },
+  };
+}
+
+const KV_DOWN: StoreMode = { readFails: true, writeFails: true };
+const KV_HEALTHY: StoreMode = { readFails: false, writeFails: false };
+
+describe('checkCooldown: overflow sender promoted after another key was read from KV', () => {
+  it('ends a promoted overflow sender cooldown one window after its own send, not after a send of another key', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const isolate = await loadIsolate();
+    const store = makeSwitchableStore();
+    const checkAt = async (key: string, now: number, mode: StoreMode): Promise<boolean> => {
+      store.mode = mode;
+      return (await isolate.checkCooldown(store, key, now)).shouldSend;
+    };
+
+    store.mode = KV_DOWN;
+    const fill = [];
+    for (const key of distinctKeys('error', MAX_TRACKED_KEYS)) {
+      fill.push((await isolate.checkCooldown(store, key, 0)).shouldSend);
+    }
+    store.data.set('cooldown:error:Y', JSON.stringify({ lastSent: 200_000, suppressedCount: 0 }));
+
+    const results = [
+      await checkAt('error:X', 100_000, KV_DOWN),
+      await checkAt('error:Y', 210_000, KV_HEALTHY),
+      await checkAt('error:X', 400_000, KV_HEALTHY),
+      await checkAt('error:X', 500_000, KV_HEALTHY),
+    ];
+
+    expect(fill.every(Boolean)).toBe(true);
+    expect(results).toEqual([true, false, true, false]);
+  });
+});
