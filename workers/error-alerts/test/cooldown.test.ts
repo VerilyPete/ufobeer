@@ -1,5 +1,12 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { checkCooldown, resetFallbackForTesting, COOLDOWN_MS, type CooldownStore } from '../src/cooldown';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import {
+  checkCooldown,
+  resetFallbackForTesting,
+  trackedKeyCountForTesting,
+  COOLDOWN_MS,
+  MAX_TRACKED_KEYS,
+  type CooldownStore,
+} from '../src/cooldown';
 
 // ---------------------------------------------------------------------------
 // Fake KV store
@@ -254,5 +261,97 @@ describe('checkCooldown: concurrent checks for one key', () => {
     const results = await Promise.all([1, 2, 3].map(() => checkCooldown(store, 'error:TypeError', now)));
 
     expect(results.map((result) => result.shouldSend)).toEqual([true, false, false]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// checkCooldown — bounded in-isolate state under high key cardinality
+// ---------------------------------------------------------------------------
+
+async function checkKeys(
+  store: CooldownStore,
+  keys: ReadonlyArray<string>,
+  now: number,
+): Promise<ReadonlyArray<boolean>> {
+  const results: boolean[] = [];
+  for (const key of keys) {
+    results.push((await checkCooldown(store, key, now)).shouldSend);
+  }
+  return results;
+}
+
+function distinctKeys(prefix: string, count: number): ReadonlyArray<string> {
+  return Array.from({ length: count }, (_, index) => `${prefix}:${index}`);
+}
+
+describe('checkCooldown: high key cardinality', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+
+  it('never tracks more than the key limit under sustained distinct keys', async () => {
+    const store = makeThrowingStore();
+    const start = Date.now();
+
+    for (const window of [0, 1, 2, 3]) {
+      await checkKeys(store, distinctKeys(`window${window}`, MAX_TRACKED_KEYS * 3), start + window * COOLDOWN_MS);
+      expect(trackedKeyCountForTesting()).toBeLessThanOrEqual(MAX_TRACKED_KEYS);
+    }
+  });
+
+  it('sends at most one alert for every key beyond the limit in a cooldown window when the store is down', async () => {
+    const store = makeThrowingStore();
+    const now = Date.now();
+
+    const results = await checkKeys(store, distinctKeys('error', MAX_TRACKED_KEYS * 10), now);
+
+    expect(results.filter(Boolean)).toHaveLength(MAX_TRACKED_KEYS + 1);
+  });
+
+  it('sends the first alert for a new key that arrives when the limit is reached', async () => {
+    const store = makeThrowingStore();
+    const now = Date.now();
+    await checkKeys(store, distinctKeys('error', MAX_TRACKED_KEYS), now);
+
+    const result = await checkCooldown(store, 'error:new', now + 1000);
+
+    expect(result.shouldSend).toBe(true);
+  });
+
+  it('counts the alerts held back beyond the limit in the next alert that goes out for them', async () => {
+    const store = makeThrowingStore();
+    const now = Date.now();
+    await checkKeys(store, distinctKeys('error', MAX_TRACKED_KEYS), now);
+    await checkKeys(store, distinctKeys('overflow', 4), now + 1000);
+
+    const next = await checkCooldown(store, 'overflow:later', now + 1000 + COOLDOWN_MS);
+
+    expect(next.shouldSend).toBe(true);
+    expect(next.suppressedCount).toBe(3);
+  });
+
+  it('keeps suppressing keys it already tracks when the limit is reached', async () => {
+    const store = makeThrowingStore();
+    const now = Date.now();
+    await checkKeys(store, distinctKeys('error', MAX_TRACKED_KEYS), now);
+    await checkKeys(store, distinctKeys('overflow', 5), now + 1000);
+
+    const results = await checkKeys(store, distinctKeys('error', MAX_TRACKED_KEYS), now + 2000);
+
+    expect(results.some(Boolean)).toBe(false);
+  });
+
+  it('evicts keys whose cooldown has expired to make room for new keys', async () => {
+    const store = makeThrowingStore();
+    const now = Date.now();
+    await checkKeys(store, distinctKeys('old', MAX_TRACKED_KEYS), now);
+
+    const later = now + COOLDOWN_MS;
+    const firstSeen = await checkKeys(store, distinctKeys('new', MAX_TRACKED_KEYS), later);
+    const repeated = await checkKeys(store, distinctKeys('new', MAX_TRACKED_KEYS), later + 1000);
+
+    expect(firstSeen.every(Boolean)).toBe(true);
+    expect(repeated.some(Boolean)).toBe(false);
+    expect(trackedKeyCountForTesting()).toBe(MAX_TRACKED_KEYS);
   });
 });

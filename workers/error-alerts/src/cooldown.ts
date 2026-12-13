@@ -64,10 +64,16 @@ function parseEntry(raw: string | null): CooldownEntry | null {
 // kind of incident that motivates it) or sending unbounded ones.
 // ---------------------------------------------------------------------------
 
+export const MAX_TRACKED_KEYS = 1000;
+
 const isolateState = new Map<string, CooldownEntry>();
 
 export function resetFallbackForTesting(): void {
   isolateState.clear();
+}
+
+export function trackedKeyCountForTesting(): number {
+  return isolateState.size;
 }
 
 const STORE_UNAVAILABLE = Symbol('store-unavailable');
