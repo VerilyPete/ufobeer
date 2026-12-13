@@ -16,6 +16,10 @@ export const MAX_LOG_MESSAGE_LENGTH = 500;
 // without bound.
 export const MAX_EMAIL_BODY_LENGTH = 20_000;
 
+export const MAX_SUBJECT_LENGTH = 200;
+
+export const MAX_REQUEST_URL_LENGTH = 500;
+
 // Prepended when the cooldown or email-volume cap fell back to its
 // in-isolate tier (see cooldown.ts / emailCap.ts), so a reader knows
 // dedup is weaker than usual and volume may be higher than the normal cap.
@@ -49,10 +53,18 @@ function formatTimestamp(ms: number): string {
   return `${hh}:${mm}:${ss}`;
 }
 
+function untrustedLine(text: string, limit: number): string {
+  return truncate(redact(text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')), limit);
+}
+
+function redactStrings(_key: string, value: unknown): unknown {
+  return typeof value === 'string' ? redact(value) : value;
+}
+
 function safeStringify(value: unknown): string {
   if (typeof value === 'string') return value;
   try {
-    return JSON.stringify(value);
+    return JSON.stringify(value, redactStrings);
   } catch {
     return '[unserializable]';
   }
@@ -69,7 +81,8 @@ function formatTrace(trace: TraceItem): string {
   }
 
   if (isFetchEvent(trace.event)) {
-    lines.push(`Request: ${trace.event.request.method} ${stripQueryString(trace.event.request.url)}`);
+    const { method, url } = trace.event.request;
+    lines.push(`Request: ${untrustedLine(`${method} ${stripQueryString(url)}`, MAX_REQUEST_URL_LENGTH)}`);
   }
 
   lines.push('');
@@ -108,6 +121,10 @@ function formatTrace(trace: TraceItem): string {
 // ---------------------------------------------------------------------------
 
 export function buildSubject(trace: TraceItem): string {
+  return untrustedLine(describeTrace(trace), MAX_SUBJECT_LENGTH);
+}
+
+function describeTrace(trace: TraceItem): string {
   const prefix = `[UFO Beer] ${trace.outcome}`;
   const { event } = trace;
 
