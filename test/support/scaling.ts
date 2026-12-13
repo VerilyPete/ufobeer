@@ -1,5 +1,5 @@
 export const INPUT_GROWTH = 16;
-export const LINEAR_SLACK = 4;
+export const LINEAR_SLACK = 2;
 export const TIMER_FLOOR_MS = 2;
 
 export function fastestRunMs(run: () => unknown, runs = 3): number {

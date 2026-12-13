@@ -101,6 +101,13 @@ describe('sanitizeDescription cost', () => {
     ['unclosed tags', '<a '],
     ['unclosed paragraph tags', '<p'],
     ['entity-encoded unclosed tags', '&#60;a '],
+    ['unmatched quoted values', '<a x="'],
+    ['quotes after equals signs', '<a ="'],
+    ['single quotes inside tags', `<a x='"`],
+    ['less-than signs that join after a removed tag', '<<b>'],
+    ['nested removed tags', '<<<b>b>b>'],
+    ['unclosed comments', '<!-- '],
+    ['control characters before tags', '<&#1;a '],
   ])('grows linearly with input made of %s', (_case, unit) => {
     const { grownMs, budgetMs } = scalingBudgetMs((size) => sanitizeDescription(unit.repeat(size)), 3_000);
     expect(grownMs).toBeLessThan(budgetMs);
