@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { reserveEmailSlot, resetFallbackForTesting, MAX_EMAILS_PER_WINDOW, type EmailCapStore } from '../src/emailCap';
 import { COOLDOWN_MS } from '../src/cooldown';
 
@@ -225,5 +225,47 @@ describe('reserveEmailSlot: KV recovering and failing again', () => {
     const afterExpiry = await reserveEmailSlot(store, COOLDOWN_MS);
 
     expect(afterExpiry).toEqual({ allowed: true, degraded: true });
+  });
+});
+
+async function loadIsolate(): Promise<typeof import('../src/emailCap')> {
+  vi.resetModules();
+  return import('../src/emailCap');
+}
+
+function makeSharedStore(): EmailCapStore & { writeFails: boolean; readonly data: Map<string, string> } {
+  const data = new Map<string, string>();
+  return {
+    data,
+    writeFails: false,
+    async get(key: string) {
+      return data.get(key) ?? null;
+    },
+    async put(key: string, value: string) {
+      if (this.writeFails) throw new Error('KV PUT failed: 429 Too Many Requests');
+      data.set(key, value);
+    },
+  };
+}
+
+describe('reserveEmailSlot: two isolates sharing KV', () => {
+  it('does not replace a newer stored window with an older window remembered after failed writes', async () => {
+    const isolateA = await loadIsolate();
+    const isolateB = await loadIsolate();
+    const store = makeSharedStore();
+    const reserveInA = async (seconds: number): Promise<boolean> =>
+      (await isolateA.reserveEmailSlot(store, seconds * SECOND)).allowed;
+
+    store.writeFails = true;
+    const failedWrites = [await reserveInA(0), await reserveInA(1)];
+    store.writeFails = false;
+    const inB = (await isolateB.reserveEmailSlot(store, 200 * SECOND)).allowed;
+    const recovered = await reserveInA(299);
+    const storedAfterRecovery: unknown = JSON.parse(store.data.get('email-cap:window') ?? 'null');
+    const later = [await reserveInA(300), await reserveInA(301), await reserveInA(302)];
+
+    expect([...failedWrites, inB, recovered]).toEqual([true, true, true, true]);
+    expect(storedAfterRecovery).toEqual({ windowStart: 200 * SECOND, count: 2 });
+    expect(later).toEqual([true, false, false]);
   });
 });
