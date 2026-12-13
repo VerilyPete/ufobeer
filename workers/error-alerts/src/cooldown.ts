@@ -52,33 +52,53 @@ function parseEntry(raw: string | null): CooldownEntry | null {
 }
 
 // ---------------------------------------------------------------------------
-// In-isolate fallback tier
+// In-isolate tier
 //
-// Used only when the durable KV store throws. A module-global Map is
-// per-isolate and per-Cloudflare-location — it does not hold across warm
-// isolates or POPs the way KV does — but it still bounds volume to
-// roughly one alert per warm isolate per window, rather than either
-// suppressing every alert (silencing the channel during exactly the kind
-// of incident that motivates it) or sending unbounded ones.
+// Every decision is also recorded in a module-global Map. It is per-isolate
+// and per-Cloudflare-location, so it does not replace KV, but it means a
+// rejected KV write (KV allows one write per second per key) or an
+// unavailable KV can never turn a suppressed alert back into a send within
+// this isolate. When KV cannot be read at all, the Map alone still bounds
+// volume to roughly one alert per warm isolate per window, rather than
+// either suppressing every alert (silencing the channel during exactly the
+// kind of incident that motivates it) or sending unbounded ones.
 // ---------------------------------------------------------------------------
 
-const fallbackState = new Map<string, CooldownEntry>();
-
-function checkFallbackCooldown(key: string, now: number): CooldownResult {
-  const entry = fallbackState.get(key);
-
-  if (entry === undefined || now - entry.lastSent >= COOLDOWN_MS) {
-    fallbackState.set(key, { lastSent: now, suppressedCount: 0 });
-    return { shouldSend: true, suppressedCount: entry?.suppressedCount ?? 0, degraded: true };
-  }
-
-  const suppressedCount = entry.suppressedCount + 1;
-  fallbackState.set(key, { lastSent: entry.lastSent, suppressedCount });
-  return { shouldSend: false, suppressedCount, degraded: true };
-}
+const isolateState = new Map<string, CooldownEntry>();
 
 export function resetFallbackForTesting(): void {
-  fallbackState.clear();
+  isolateState.clear();
+}
+
+const STORE_UNAVAILABLE = Symbol('store-unavailable');
+
+async function readStoredEntry(
+  store: CooldownStore,
+  storedKey: string,
+): Promise<CooldownEntry | null | typeof STORE_UNAVAILABLE> {
+  try {
+    return parseEntry(await store.get(storedKey));
+  } catch (err) {
+    console.error('Cooldown store read failed; using in-isolate cooldown', err);
+    return STORE_UNAVAILABLE;
+  }
+}
+
+async function writeSend(store: CooldownStore, storedKey: string, now: number): Promise<boolean> {
+  try {
+    await store.put(storedKey, JSON.stringify({ lastSent: now, suppressedCount: 0 }), {
+      expirationTtl: COOLDOWN_TTL_SECONDS,
+    });
+    return true;
+  } catch (err) {
+    console.error('Cooldown store write failed; cooldown held in-isolate only', err);
+    return false;
+  }
+}
+
+function latestSend(entries: ReadonlyArray<CooldownEntry | null | undefined>): number | null {
+  const sends = entries.flatMap((entry) => (entry ? [entry.lastSent] : []));
+  return sends.length === 0 ? null : Math.max(...sends);
 }
 
 /**
@@ -87,11 +107,15 @@ export function resetFallbackForTesting(): void {
  * Tail Workers run per-isolate and per-location, so an in-memory Map only
  * ever holds the cooldown within one warm isolate.
  *
- * Degrades rather than fails safe-by-silence: if the KV read or write
- * throws, this falls back to the in-isolate cooldown above instead of
- * suppressing outright. A KV outage plausibly correlates with the kind of
- * broader incident these alerts exist to report, so going silent is worse
- * than the flooding risk this module defends against.
+ * KV is written only when an alert is sent, never while one is suppressed,
+ * so a suppressed burst costs no KV writes. The number of suppressed alerts
+ * reported in the next email is counted in-isolate.
+ *
+ * Degrades rather than fails safe-by-silence: if the KV read throws, this
+ * uses the in-isolate cooldown above instead of suppressing outright. A KV
+ * outage plausibly correlates with the kind of broader incident these
+ * alerts exist to report, so going silent is worse than the flooding risk
+ * this module defends against.
  */
 export async function checkCooldown(
   store: CooldownStore,
@@ -99,23 +123,18 @@ export async function checkCooldown(
   now: number = Date.now(),
 ): Promise<CooldownResult> {
   const storedKey = storageKey(key);
-  try {
-    const entry = parseEntry(await store.get(storedKey));
+  const local = isolateState.get(key);
+  const stored = await readStoredEntry(store, storedKey);
+  const readFailed = stored === STORE_UNAVAILABLE;
+  const lastSent = latestSend([readFailed ? null : stored, local]);
 
-    if (entry === null || now - entry.lastSent >= COOLDOWN_MS) {
-      await store.put(storedKey, JSON.stringify({ lastSent: now, suppressedCount: 0 }), {
-        expirationTtl: COOLDOWN_TTL_SECONDS,
-      });
-      return { shouldSend: true, suppressedCount: entry?.suppressedCount ?? 0, degraded: false };
-    }
-
-    const suppressedCount = entry.suppressedCount + 1;
-    await store.put(storedKey, JSON.stringify({ lastSent: entry.lastSent, suppressedCount }), {
-      expirationTtl: COOLDOWN_TTL_SECONDS,
-    });
-    return { shouldSend: false, suppressedCount, degraded: false };
-  } catch (err) {
-    console.error('Cooldown store read/write failed; falling back to in-isolate cooldown', err);
-    return checkFallbackCooldown(key, now);
+  if (lastSent !== null && now - lastSent < COOLDOWN_MS) {
+    const suppressedCount = (local?.suppressedCount ?? 0) + 1;
+    isolateState.set(key, { lastSent, suppressedCount });
+    return { shouldSend: false, suppressedCount, degraded: readFailed };
   }
+
+  isolateState.set(key, { lastSent: now, suppressedCount: 0 });
+  const written = readFailed ? false : await writeSend(store, storedKey, now);
+  return { shouldSend: true, suppressedCount: local?.suppressedCount ?? 0, degraded: !written };
 }
