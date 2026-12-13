@@ -57,20 +57,25 @@ function parseState(raw: string | null): WindowState | null {
 // window this isolate has read or written, plus its own sends in each;
 // degradedWindow counts the sends this isolate made while KV failed (a read
 // or a write), in a window the first of them opened, exactly as the
-// fallback counter on main did. A send must fit all of them, so a rejected
-// KV write, a failed read or a stored window with a different start can
-// never raise the number of emails this isolate sends in a window. Only the
-// window KV currently holds is written back, or, when KV holds none, a new
-// window starting now, as on main; other observed windows stay local-only
-// constraints until they expire, so KV's window is never replaced by an
-// older one and never ends sooner than main's would. At
-// most MAX_REMEMBERED_WINDOWS observed windows are kept: one that a newer,
-// at least as full window outlasts is dropped, and past the bound the
-// fullest are kept. A stored window that starts in the future keeps its
-// stored start in KV and counts against the cap whenever it is read, as on
-// main; locally it is remembered from when this isolate first read it, for
-// one window, however often it is read again. When KV cannot be read at
-// all, this state alone bounds volume — same rationale as cooldown.ts's
+// fallback counter on main did; unstoredSends are this isolate's sends that
+// KV does not hold yet. When KV is read and its window has room, the
+// reservation is written to KV as on main, together with every unstored
+// send made since that window started, so KV never holds fewer sends than
+// main's would. The isolate's own limits can refuse it then only while it
+// has unstored sends to write back in their place; otherwise a refusal
+// would leave KV short of main's count and let other isolates send more.
+// When the read or the write fails, a send must fit every in-isolate
+// window, so a KV error can never raise the number of emails this isolate
+// sends in a window. Only the window KV currently holds is written back,
+// or, when KV holds none, a new window starting now, as on main; other
+// observed windows stay local-only constraints until they expire. At most
+// MAX_REMEMBERED_WINDOWS observed windows are kept: one that a newer, at
+// least as full window outlasts is dropped, and past the bound the fullest
+// are kept. A stored window that starts in the future keeps its stored
+// start in KV and counts against the cap whenever it is read, as on main;
+// locally it is remembered from when this isolate first read it, for one
+// window, however often it is read again. When KV cannot be read at all,
+// this state alone bounds volume — same rationale as cooldown.ts's
 // in-isolate tier.
 let localWindow: WindowState | undefined;
 let degradedWindow: WindowState | undefined;
@@ -79,6 +84,10 @@ let observedWindows: ReadonlyArray<WindowState> = [];
 type FutureAnchor = { readonly storedStart: number; readonly firstSeen: number };
 
 let futureAnchors: ReadonlyArray<FutureAnchor> = [];
+
+type UnstoredSend = { readonly at: number };
+
+let unstoredSends: ReadonlyArray<UnstoredSend> = [];
 
 export const MAX_REMEMBERED_WINDOWS = MAX_EMAILS_PER_WINDOW;
 
@@ -91,6 +100,7 @@ export function resetFallbackForTesting(): void {
   degradedWindow = undefined;
   observedWindows = [];
   futureAnchors = [];
+  unstoredSends = [];
 }
 
 const STORE_UNAVAILABLE = Symbol('store-unavailable');
@@ -167,33 +177,21 @@ function openWindows(states: ReadonlyArray<WindowState | null | undefined>, now:
   return strictest(withoutDominated([...byStart.values()]));
 }
 
-function mostCounted(live: WindowState, remembered: ReadonlyArray<WindowState>): WindowState {
-  const start = localStart(live.windowStart);
-  const count = remembered.reduce(
-    (most, window) => (window.windowStart === start ? Math.max(most, window.count) : most),
-    live.count,
-  );
-  return { windowStart: live.windowStart, count };
+function recordUnstored(now: number): void {
+  unstoredSends = [...unstoredSends.filter((send) => now - send.at < COOLDOWN_MS), { at: now }];
 }
 
-function windowToWrite(options: {
-  readonly live: WindowState | null;
-  readonly remembered: ReadonlyArray<WindowState>;
-  readonly now: number;
-}): WindowState {
-  const { live, remembered, now } = options;
-  return withReservation(live === null ? null : mostCounted(live, remembered), now);
+function forgetUnstored(sends: ReadonlyArray<UnstoredSend>): void {
+  unstoredSends = unstoredSends.filter((send) => !sends.includes(send));
 }
 
-async function storeRememberedCount(options: {
-  readonly store: EmailCapStore;
-  readonly live: WindowState | null;
-  readonly remembered: ReadonlyArray<WindowState>;
-}): Promise<void> {
-  const { store, live, remembered } = options;
-  if (live === null || isExhausted(live)) return;
-  const reconciled = mostCounted(live, remembered);
-  if (reconciled.count > live.count) await writeState(store, reconciled);
+function unstoredIn(live: WindowState | null, now: number): ReadonlyArray<UnstoredSend> {
+  if (live === null) return [];
+  return unstoredSends.filter((send) => send.at >= live.windowStart && now - send.at < COOLDOWN_MS);
+}
+
+function withSends(state: WindowState | null, sends: number): WindowState | null {
+  return state === null ? null : { windowStart: state.windowStart, count: state.count + sends };
 }
 
 function isExhausted(state: WindowState | null): boolean {
@@ -232,45 +230,64 @@ function reserveWithoutStore(now: number): EmailCapResult {
   localWindow = withReservation(local, now);
   degradedWindow = withReservation(degraded, now);
   observedWindows = known.map((window) => withReservation(window, now));
+  recordUnstored(now);
   return { allowed: true, degraded: true };
 }
 
 type LocalState = { readonly local: WindowState | undefined; readonly observed: ReadonlyArray<WindowState> };
 
+async function storeUnstored(options: {
+  readonly store: EmailCapStore;
+  readonly live: WindowState | null;
+  readonly pending: ReadonlyArray<UnstoredSend>;
+}): Promise<void> {
+  const reconciled = withSends(options.live, options.pending.length);
+  if (reconciled !== null && (await writeState(options.store, reconciled))) forgetUnstored(options.pending);
+}
+
 async function reserveWithStore(store: EmailCapStore, read: WindowState | null, now: number): Promise<EmailCapResult> {
   const live = openWindow(read, now);
   futureAnchors = anchorsAfterRead(live, now);
-  const remembered = observedWindows;
-  const known = openWindows([localView(live), ...remembered], now);
+  const known = openWindows([localView(live), ...observedWindows], now);
   const local = openWindow(localWindow, now);
   observedWindows = known;
 
-  if ([live, ...known, local].some(isExhausted)) {
-    await storeRememberedCount({ store, live, remembered });
+  if (isExhausted(live)) {
+    return { allowed: false, degraded: false };
+  }
+
+  const pending = unstoredIn(live, now);
+  const locallyFull = [...known, local].some(isExhausted);
+  if (locallyFull && pending.length > 0) {
+    await storeUnstored({ store, live, pending });
     return { allowed: false, degraded: false };
   }
 
   const before: LocalState = { local: localWindow, observed: known };
   localWindow = withReservation(local, now);
   const reserved = known.map((window) => withReservation(window, now));
-  const next = windowToWrite({ live, remembered, now });
-  observedWindows = openWindows([localView(next), ...reserved], now);
+  observedWindows = openWindows([localView(withReservation(live, now)), ...reserved], now);
   const after: LocalState = { local: localWindow, observed: observedWindows };
+  const next = withReservation(withSends(live, pending.length), now);
 
   if (await writeState(store, next)) {
+    forgetUnstored(pending);
+    observedWindows = openWindows([localView(next), ...observedWindows], now);
     return { allowed: true, degraded: false };
   }
-  return reserveAfterFailedWrite({ now, before, after });
+  return reserveAfterFailedWrite({ now, before, after, locallyFull });
 }
 
 function reserveAfterFailedWrite(options: {
   readonly now: number;
   readonly before: LocalState;
   readonly after: LocalState;
+  readonly locallyFull: boolean;
 }): EmailCapResult {
   const degraded = openWindow(degradedWindow, options.now);
-  if (!isExhausted(degraded)) {
+  if (!options.locallyFull && !isExhausted(degraded)) {
     degradedWindow = withReservation(degraded, options.now);
+    recordUnstored(options.now);
     return { allowed: true, degraded: true };
   }
 
