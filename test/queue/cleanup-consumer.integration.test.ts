@@ -84,6 +84,11 @@ describe('description cleanup consumer (real D1)', () => {
     expect(row).toEqual({ brew_description_cleaned: 'A </3 smooth lager, 5% ABV.', cleanup_source: 'deterministic', abv: 5 });
   });
 
+  it('stores no attribute text when an encoded quote sits inside a quoted attribute', async () => {
+    const { row } = await clean('<a title="&quot;Light&quot; < 5% ABV">Smooth lager, 5% ABV.</a>');
+    expect(row).toEqual({ brew_description_cleaned: 'Smooth lager, 5% ABV.', cleanup_source: 'deterministic', abv: 5 });
+  });
+
   it('stores both comparison signs of a description that contains no markup', async () => {
     const { row } = await clean('Pours at IBU < 20 and ABV > 5%');
     expect(row?.brew_description_cleaned).toBe('Pours at IBU < 20 and ABV > 5%.');

@@ -79,6 +79,40 @@ describe('sanitizeDescription a less-than sign and slash before no tag name', ()
   });
 });
 
+describe('sanitizeDescription encoded quotes inside a quoted attribute value', () => {
+  it.each([
+    ['&quot;', '<a title="&quot;Light&quot; < 5% ABV">Smooth lager</a>'],
+    ['&#34;', '<a title="&#34;Light&#34; < 5% ABV">Smooth lager</a>'],
+    ['&#x22;', '<a title="&#x22;Light&#x22; < 5% ABV">Smooth lager</a>'],
+    ['&#034; and &#X22;', '<a title="&#034;Light&#X22; < 5% ABV">Smooth lager</a>'],
+    ['&apos;', "<a title='&apos;Light&apos; < 5% ABV'>Smooth lager</a>"],
+    ['&#39;', "<a title='&#39;Light&#39; < 5% ABV'>Smooth lager</a>"],
+    ['&#x27;', "<a title='&#x27;Light&#x27; < 5% ABV'>Smooth lager</a>"],
+    ['the other quote, encoded', '<a title="Brewer&#39;s pick < 5%">Smooth lager</a>'],
+    ['&quot; with a greater-than sign', '<a title="&quot;Light&quot; > 5% ABV">Smooth lager</a>'],
+  ])('does not end the value at %s', (_case, raw) => {
+    expect(sanitizeDescription(raw)).toBe('Smooth lager');
+  });
+
+  it.each([
+    ['quotes in the text', 'He said &quot;hi&quot; &amp; left', 'He said "hi" & left'],
+    ['escaped encoded quotes', 'He said \\&quot;hi\\&quot;', 'He said "hi"'],
+    ['a double-encoded quote', 'Double &amp;quot;encoded&amp;quot;', 'Double &quot;encoded&quot;'],
+    ['an encoded tag whose encoded value holds a less-than sign', '&lt;a title=&quot;IBU &lt; 20&quot;&gt;Smooth&lt;/a&gt;', 'Smooth'],
+    ['an encoded tag', '&lt;b&gt;bold&lt;/b&gt;', 'bold'],
+    ['a tag whose value is delimited by encoded quotes', '<a title=&quot;IBU < 20&quot;>Smooth</a>', 'Smooth'],
+  ])('decodes %s as main does', (_case, raw, expected) => {
+    expect(sanitizeDescription(raw)).toBe(expected);
+  });
+
+  it.each([
+    ['raw', 'Hazy\uFFFEIPA\uFFFF <a title="x\uFFFE < y">lager</a>', 'HazyIPA lager'],
+    ['encoded', 'Hazy&#xFFFE;IPA&#xffff; <a title="x&#65534; < y">lager</a>', 'HazyIPA lager'],
+  ])('removes %s noncharacters U+FFFE and U+FFFF', (_case, raw, expected) => {
+    expect(sanitizeDescription(raw)).toBe(expected);
+  });
+});
+
 describe('sanitizeDescription prose with comparison signs', () => {
   it.each([
     ['a less-than comparison', 'Pours at IBU < 20', 'Pours at IBU < 20'],
