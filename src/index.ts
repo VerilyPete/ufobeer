@@ -62,6 +62,7 @@ import {
 import { handleLiveness } from './handlers/health';
 import { SYNC_CONSTANTS } from './types';
 import { handleEnrichmentBatch, handleCleanupBatch, handleDlqBatch, handleCleanupDlqBatch } from './queue';
+import { toCleanupMessage, toEnrichmentMessage, validatedBatch } from './queue/validate';
 import { USAGE_RATE_LIMIT_RPM, USAGE_REPORT_RATE_LIMIT_RPM, USAGE_REPORT_ROW_BUDGET } from './constants';
 
 // ============================================================================
@@ -792,13 +793,12 @@ export default {
     await handleScheduledEnrichment(env, ctx);
   },
 
-  // Queue consumer: Route to appropriate handler based on queue name
-  //
-  // Cast safety: wrangler.jsonc binds each queue name to a specific message type.
-  // The Cloudflare Workers runtime guarantees that batch.queue matches the producer's
-  // type, so these casts from the union type to the specific message type are safe.
+  // Queue consumer: Route to appropriate handler based on queue name.
+  // Primary queue bodies are validated per message (validatedBatch): a
+  // malformed one is logged and acked alone instead of failing its batch.
+  // The DLQ consumers store whatever body arrived, so they keep the cast.
   async queue(
-    batch: MessageBatch<EnrichmentMessage | CleanupMessage>,
+    batch: MessageBatch<unknown>,
     env: Env,
     _ctx: ExecutionContext
   ): Promise<void> {
@@ -809,11 +809,9 @@ export default {
       // Safe: wrangler.jsonc binds this queue to EnrichmentMessage producers
       await handleDlqBatch(batch as MessageBatch<EnrichmentMessage>, env, requestId);
     } else if (batch.queue === 'beer-enrichment') {
-      // Safe: wrangler.jsonc binds this queue to EnrichmentMessage producers
-      await handleEnrichmentBatch(batch as MessageBatch<EnrichmentMessage>, env);
+      await handleEnrichmentBatch(validatedBatch(batch, toEnrichmentMessage, requestId), env);
     } else if (batch.queue === 'description-cleanup') {
-      // Safe: wrangler.jsonc binds this queue to CleanupMessage producers
-      await handleCleanupBatch(batch as MessageBatch<CleanupMessage>, env);
+      await handleCleanupBatch(validatedBatch(batch, toCleanupMessage, requestId), env);
     } else if (batch.queue === 'description-cleanup-dlq') {
       // Safe: wrangler.jsonc binds this queue to CleanupMessage producers
       await handleCleanupDlqBatch(batch as MessageBatch<CleanupMessage>, env, requestId);
