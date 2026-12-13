@@ -227,3 +227,29 @@ describe('redact: readable text stays readable', () => {
     expect(redact(text)).toBe(text);
   });
 });
+
+describe('redact: IPv6 address forms', () => {
+  it('redacts a full eight-group address with no hex letter', () => {
+    expect(redact('client 2001:4860:4860:0:0:0:0:8888 failed')).toBe('client [redacted-ip] failed');
+  });
+
+  it('redacts a compressed address with eight colons', () => {
+    expect(redact('client 2001:db8:1:2:3:4:5:: failed')).toBe('client [redacted-ip] failed');
+  });
+
+  it('redacts a compressed address with a leading double colon', () => {
+    expect(redact('client ::1:2:3:4:5:6:7 failed')).toBe('client [redacted-ip] failed');
+  });
+
+  it('keeps a clock time with seconds', () => {
+    expect(redact('retry at 12:34:56')).toBe('retry at 12:34:56');
+  });
+
+  it('keeps a run of nine colon-separated groups that is not an address', () => {
+    expect(redact('ids 1:2:3:4:5:6:7:8:9')).toBe('ids 1:2:3:4:5:6:7:8:9');
+  });
+
+  it('keeps a run with two double colons that is not an address', () => {
+    expect(redact('ids 1::2::3')).toBe('ids 1::2::3');
+  });
+});
