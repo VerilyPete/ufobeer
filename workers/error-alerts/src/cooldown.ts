@@ -66,7 +66,9 @@ function parseEntry(raw: string | null): CooldownEntry | null {
 
 export const MAX_TRACKED_KEYS = 1000;
 
-type OverflowState = { readonly sentKey: string; readonly entry: CooldownEntry };
+type OverflowSender = { readonly key: string; readonly lastSent: number };
+
+type OverflowState = { readonly sender: OverflowSender | undefined; readonly entry: CooldownEntry };
 
 const isolateState = new Map<string, CooldownEntry>();
 let overflowState: OverflowState | undefined;
@@ -95,8 +97,9 @@ function canTrack(key: string, now: number): boolean {
 function localEntry(key: string, tracked: boolean): CooldownEntry | undefined {
   if (!tracked) return overflowState?.entry;
   const own = isolateState.get(key);
-  if (own !== undefined || overflowState?.sentKey !== key) return own;
-  return { lastSent: overflowState.entry.lastSent, suppressedCount: 0 };
+  const sender = overflowState?.sender;
+  if (own !== undefined || sender?.key !== key) return own;
+  return { lastSent: sender.lastSent, suppressedCount: 0 };
 }
 
 function recordLocal(options: {
@@ -110,7 +113,8 @@ function recordLocal(options: {
     isolateState.set(key, entry);
     return;
   }
-  overflowState = { sentKey: sent ? key : (overflowState?.sentKey ?? key), entry };
+  const sender = sent ? { key, lastSent: entry.lastSent } : overflowState?.sender;
+  overflowState = { sender, entry };
 }
 
 export function trackedKeyCountForTesting(): number {
