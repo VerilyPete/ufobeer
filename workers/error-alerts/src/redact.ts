@@ -6,36 +6,49 @@
 // a reader can tell content was removed rather than the text simply ending.
 export const TRUNCATION_MARKER = '… [truncated]';
 
-const REDACTION_RULES: ReadonlyArray<{ readonly pattern: RegExp; readonly replacement: string }> = [
+type RedactionRule = {
+  readonly pattern: RegExp;
+  readonly replace: (match: string, group: string | undefined) => string;
+};
+
+const TOKEN_MIN_LENGTH = 24;
+
+const REDACTION_RULES: ReadonlyArray<RedactionRule> = [
   // `Authorization: <value>` / `X-Api-Key: <value>` / `X-Admin-Secret: <value>` header lines
   // — consume the rest of the line, since a header value like `Bearer <token>` is more
   // than one whitespace-delimited word.
   {
     pattern: /\b(authorization|x-api-key|x-admin-secret)\s*:\s*[^\n\r]+/gi,
-    replacement: '$1: [redacted]',
+    replace: (_match, header) => `${header ?? ''}: [redacted]`,
   },
   // `Cookie: ...` header lines — redact the whole value, since a cookie
   // line typically packs more than one credential.
   {
     pattern: /\bcookie\s*:\s*[^\n\r]+/gi,
-    replacement: 'Cookie: [redacted]',
+    replace: () => 'Cookie: [redacted]',
   },
   // Email addresses.
   {
-    pattern: /\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g,
-    replacement: '[redacted-email]',
+    pattern: /[\w.+-]+(@[\w-]+\.[\w.-]*\w)?/g,
+    replace: (match, domain) => (domain === undefined ? match : '[redacted-email]'),
   },
   // Long alphanumeric runs that mix letters and digits — tokens, API keys,
   // hashes, JWT segments — without flagging ordinary long English words
   // (which rarely contain digits).
   {
-    pattern: /\b(?=[A-Za-z0-9_-]{24,}\b)(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{24,}\b/g,
-    replacement: '[redacted-token]',
+    pattern: /[A-Za-z0-9_-]+/g,
+    replace: (match) => (match.length >= TOKEN_MIN_LENGTH && /\d/.test(match) ? '[redacted-token]' : match),
   },
 ];
 
 export function redact(text: string): string {
-  return REDACTION_RULES.reduce((acc, rule) => acc.replace(rule.pattern, rule.replacement), text);
+  return REDACTION_RULES.reduce(
+    (acc, rule) =>
+      acc.replace(rule.pattern, (match: string, group: unknown) =>
+        rule.replace(match, typeof group === 'string' ? group : undefined),
+      ),
+    text,
+  );
 }
 
 export function truncate(text: string, limit: number): string {

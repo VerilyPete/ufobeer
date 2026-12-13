@@ -311,6 +311,30 @@ describe('buildBody: redaction', () => {
   });
 });
 
+describe('buildBody: oversized adversarial messages', () => {
+  it('formats a 32 KB adversarial exception message within a linear-time budget', () => {
+    const trace = makeTrace({
+      exceptions: [makeException({ message: `u@${'a-'.repeat(16 * 1024)}` })],
+      logs: [makeLog('error', `${'a+'.repeat(16 * 1024)}a`)],
+    });
+
+    const started = performance.now();
+    buildBody([trace]);
+
+    expect(performance.now() - started).toBeLessThan(250);
+  });
+
+  it('never leaves part of a token visible when the token straddles the message length limit', () => {
+    const opaqueValue = 'a1b2c3d4'.repeat(4);
+    const message = `${'x '.repeat((MAX_EXCEPTION_MESSAGE_LENGTH - 10) / 2)}${opaqueValue}`;
+    const trace = makeTrace({ exceptions: [makeException({ message })] });
+
+    const body = buildBody([trace]);
+
+    expect(body).not.toContain(opaqueValue.slice(0, 10));
+  });
+});
+
 describe('buildBody: truncation', () => {
   it('truncates an exception message independently at MAX_EXCEPTION_MESSAGE_LENGTH', () => {
     const trace = makeTrace({

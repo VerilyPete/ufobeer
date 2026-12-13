@@ -56,6 +56,45 @@ async function markBlocklistedSkipped(
   return results.reduce((count, result) => count + (result.meta?.changes ?? 0), 0);
 }
 
+type PendingSelectionOptions = { readonly limit: number; readonly excludeFailures?: boolean | undefined };
+
+type PendingRow = { id: string; brew_name: string; brewer: string | null; description_hash: string | null; enrichment_status?: string };
+
+async function selectPendingRows(
+  env: Env,
+  options: PendingSelectionOptions,
+  now: number
+): Promise<readonly PendingRow[]> {
+  // A provider's explicit unknown is a temporary lookup miss, not a permanent
+  // exclusion. Revisit only recently seen beers, at most once per day, through
+  // the existing quota-checked queue path. Never retry on each client refresh.
+  const missCutoff = now - ABV_LOOKUP_MISS_RETRY_MS;
+  const seenCutoff = now - ABV_LOOKUP_RECENTLY_SEEN_MS;
+  const failureFilter = options.excludeFailures
+    ? `AND id NOT IN (SELECT beer_id FROM dlq_messages WHERE status = 'pending')`
+    : '';
+  const query = `
+    SELECT id, brew_name, brewer, description_hash, enrichment_status
+    FROM enriched_beers
+    WHERE (enrichment_status = 'pending' OR (enrichment_status = 'not_found' AND abv IS NULL AND updated_at <= ${missCutoff} AND last_seen_at >= ${seenCutoff}))
+      AND ${NOT_VERIFIED_SQL}
+      ${failureFilter}
+    LIMIT ?`;
+  const selected = await env.DB.prepare(query).bind(options.limit).all<PendingRow>();
+  return selected.results ?? [];
+}
+
+const isQueueable = (beer: PendingRow): boolean =>
+  !shouldSkipEnrichment({ brewName: beer.brew_name, brewer: beer.brewer });
+
+export async function countQueueablePendingEnrichment(
+  env: Env,
+  options: PendingSelectionOptions
+): Promise<number> {
+  const rows = await selectPendingRows(env, options, Date.now());
+  return rows.filter(isQueueable).length;
+}
+
 /**
  * Select pending beers, mark blocklisted ones as skipped, and queue the rest.
  *
@@ -67,41 +106,19 @@ async function markBlocklistedSkipped(
  */
 export async function selectAndQueuePendingEnrichment(
   env: Env,
-  options: { limit: number; excludeFailures?: boolean }
+  options: PendingSelectionOptions
 ): Promise<QueuePendingResult> {
-  // A provider's explicit unknown is a temporary lookup miss, not a permanent
-  // exclusion. Revisit only recently seen beers, at most once per day, through
-  // the existing quota-checked queue path. Never retry on each client refresh.
   const now = Date.now();
   const missCutoff = now - ABV_LOOKUP_MISS_RETRY_MS;
   const seenCutoff = now - ABV_LOOKUP_RECENTLY_SEEN_MS;
-  let query = `
-    SELECT id, brew_name, brewer, description_hash, enrichment_status
-    FROM enriched_beers
-    WHERE (enrichment_status = 'pending' OR (enrichment_status = 'not_found' AND abv IS NULL AND updated_at <= ${missCutoff} AND last_seen_at >= ${seenCutoff}))
-      AND ${NOT_VERIFIED_SQL}
-  `;
-  if (options.excludeFailures) {
-    query += `
-      AND id NOT IN (
-        SELECT beer_id FROM dlq_messages WHERE status = 'pending'
-      )
-    `;
-  }
-  query += `LIMIT ?`;
+  const selected = await selectPendingRows(env, options, now);
 
-  const beersToEnrich = await env.DB.prepare(query)
-    .bind(options.limit)
-    .all<{ id: string; brew_name: string; brewer: string | null; description_hash: string | null; enrichment_status?: string }>();
-
-  if (!beersToEnrich.results || beersToEnrich.results.length === 0) {
+  if (selected.length === 0) {
     return { beersQueued: 0, blocklistedMarked: 0, noEligibleBeers: true };
   }
 
   // Filter out blocklisted items (flights, mixed drinks, etc.)
-  const candidates = beersToEnrich.results.filter(
-    beer => !shouldSkipEnrichment({ brewName: beer.brew_name, brewer: beer.brewer })
-  );
+  const candidates = selected.filter(isQueueable);
 
   const eligibleBeers = [];
   for (const beer of candidates) {
@@ -121,9 +138,7 @@ export async function selectAndQueuePendingEnrichment(
   // Mark blocklisted beers as skipped so they don't appear in future queries.
   // Done before the no-eligible return: otherwise a selection made up only of
   // blocklisted rows is reselected every sweep and starves valid work.
-  const blocklistedBeers = beersToEnrich.results.filter(
-    beer => shouldSkipEnrichment({ brewName: beer.brew_name, brewer: beer.brewer })
-  );
+  const blocklistedBeers = selected.filter(beer => !isQueueable(beer));
   const blocklistedMarked = await markBlocklistedSkipped(env, blocklistedBeers);
 
   if (eligibleBeers.length === 0) {
@@ -208,6 +223,7 @@ export async function handleEnrichmentTrigger(
     const body = TriggerEnrichmentRequestSchema.parse(raw);
     const requestedLimit = Math.min(Math.max(1, body.limit ?? 50), 100); // Clamp to 1-100
     const excludeFailures = body.exclude_failures;
+    const dryRun = body.dry_run;
 
     // Helper to build response
     const buildResponse = (
@@ -235,6 +251,7 @@ export async function handleEnrichmentTrigger(
         filters: {
           exclude_failures: excludeFailures,
         },
+        dry_run: dryRun,
       };
 
       return Response.json({
@@ -290,6 +307,12 @@ export async function handleEnrichmentTrigger(
     // 100 is the max for sendBatch()
     const monthlyRemaining = monthlyLimit - monthlyUsed;
     const effectiveBatchSize = Math.min(requestedLimit, dailyRemaining, monthlyRemaining, 100);
+
+    if (dryRun) {
+      const wouldQueue = await countQueueablePendingEnrichment(env, { limit: effectiveBatchSize, excludeFailures });
+      console.log(`[trigger] Dry run would queue ${wouldQueue} beers, requestId=${reqCtx.requestId}`);
+      return buildResponse(wouldQueue, wouldQueue === 0 ? 'no_eligible_beers' : undefined, dailyUsed, monthlyUsed);
+    }
 
     // Select, mark blocklisted, and queue (shared with the cron sweep)
     const queueResult = await selectAndQueuePendingEnrichment(env, {
