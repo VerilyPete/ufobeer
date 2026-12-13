@@ -359,6 +359,26 @@ describe('reserveEmailSlot: a read outage that spans a window boundary', () => {
   });
 });
 
+describe('reserveEmailSlot: opening a stored window after a failed write', () => {
+  it('opens the stored window at the reservation that finds KV empty, not at an older remembered window', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const isolateA = await loadIsolate();
+    const isolateB = await loadIsolate();
+    const store = makeModalStore();
+    const reserve = reserverFor(store);
+
+    const results = [
+      await reserve(isolateA, 0, WRITE_FAILS),
+      await reserve(isolateA, 150, HEALTHY),
+      await reserve(isolateB, 151, HEALTHY),
+      await reserve(isolateB, 300, HEALTHY),
+      await reserve(isolateA, 400, HEALTHY),
+    ];
+
+    expect(results).toEqual([true, true, true, true, false]);
+  });
+});
+
 function makeChangingWindowStore(windowAt: (read: number) => { readonly windowStart: number; readonly count: number }): EmailCapStore {
   const reads = { count: 0 };
   return {
