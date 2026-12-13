@@ -672,11 +672,13 @@ export default {
         let skipReason: 'kill_switch' | 'daily_limit' | 'monthly_limit' | 'no_eligible_beers' | undefined;
         let dailyRemaining = 0;
         let monthlyRemaining = 0;
+        let dryRun = false;
         let body: Record<string, unknown> = {};
         try {
           body = await parseResponseAnalytics(result);
           const data = body['data'] as Record<string, unknown> | undefined;
           beersQueued = (data?.['beers_queued'] as number | undefined) || 0;
+          dryRun = data?.['dry_run'] === true;
           skipReason = data?.['skip_reason'] as typeof skipReason;
           const quota = data?.['quota'] as Record<string, unknown> | undefined;
           const daily = quota?.['daily'] as Record<string, unknown> | undefined;
@@ -687,11 +689,11 @@ export default {
         trackAdminTrigger(env.ANALYTICS, { beersQueued, dailyRemaining, monthlyRemaining, durationMs: Date.now() - operationStart, success: result.status === 200, skipReason });
         ctx.waitUntil(writeAdminAuditLog(
           env.DB, authedContext, 'enrich_trigger',
-          { beers_queued: beersQueued, skip_reason: skipReason, duration_ms: Date.now() - operationStart },
+          { beers_queued: beersQueued, skip_reason: skipReason, dry_run: dryRun, duration_ms: Date.now() - operationStart },
           adminSecretHash,
           {
             statusCode: result.status,
-            outcome: result.status === 200 ? 'success' : 'failed',
+            outcome: dryRun ? 'attempted' : (result.status === 200 ? 'success' : 'failed'),
             succeededCount: beersQueued,
             failureReason: result.status === 200 ? undefined : extractErrorMessage(body),
           }
