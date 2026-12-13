@@ -5,6 +5,7 @@
  */
 
 import { isQuoteStandIn } from './encodedQuotes';
+import { HTML_ELEMENT_NAMES } from './htmlElements';
 
 const MARKUP_START = /[a-z!/?]/i;
 const WORD_CHARACTER = /\w/;
@@ -15,6 +16,8 @@ const ATTRIBUTE_NAME_START = /[a-z_:]/i;
 const ATTRIBUTE_NAME_CHARACTER = /[\w:.-]/;
 const UNQUOTED_VALUE_CHARACTER = /[^\s"'<>=`]/;
 const BLOCK_TAGS: ReadonlySet<string> = new Set(['p', 'div', 'br']);
+const ELEMENT_NAME_END = /[\s/<>]/;
+const ATTRIBUTE_ASSIGNMENT = /[\w:.-]=/;
 
 function tagName(text: string, from: number): string {
   const nameStart = text.charAt(from) === '/' ? from + 1 : from;
@@ -85,17 +88,17 @@ function endAfterAmbiguousValue(text: string, valueEnd: number, fallback: number
   return step.ok ? step.at : fallback;
 }
 
-function endOfTag(text: string, from: number, checked: CheckedText): number {
+function endOfTag(text: string, from: number, checked: CheckedText): Step {
   let afterEquals = false;
   for (let index = from; index < text.length; index += 1) {
     const character = text.charAt(index);
-    if (character === '>') return index + 1;
-    if (character === '<') return index;
+    if (character === '>') return { ok: true, at: index + 1 };
+    if (character === '<') return { ok: false, at: index };
     if (isQuote(character) && afterEquals) {
       const close = text.indexOf(character, index + 1);
       if (close !== -1) {
         const greater = text.slice(index + 1, close).indexOf('>');
-        if (greater !== -1) return endAfterAmbiguousValue(text, close + 1, index + greater + 2, checked);
+        if (greater !== -1) return { ok: true, at: endAfterAmbiguousValue(text, close + 1, index + greater + 2, checked) };
         index = close;
         afterEquals = false;
         continue;
@@ -103,7 +106,19 @@ function endOfTag(text: string, from: number, checked: CheckedText): number {
     }
     afterEquals = character === '=' || (afterEquals && isWhitespace(character));
   }
-  return text.length;
+  return { ok: false, at: text.length };
+}
+
+function elementName(text: string, from: number): string {
+  return text.slice(from, skipWhile(text, from, (next) => !ELEMENT_NAME_END.test(next))).toLowerCase();
+}
+
+function isUnclosedTag(text: string, from: number, end: number): boolean {
+  if (!LETTER.test(text.charAt(from))) return true;
+  if (HTML_ELEMENT_NAMES.has(elementName(text, from))) return true;
+  const nextOpen = text.indexOf('<', from);
+  if (nextOpen !== -1 && nextOpen < end) return true;
+  return ATTRIBUTE_ASSIGNMENT.test(text.slice(from, end));
 }
 
 function endOfBogusMarkup(text: string, from: number): number | undefined {
@@ -118,7 +133,9 @@ function endOfBogusMarkup(text: string, from: number): number | undefined {
 function endOfMarkup(text: string, from: number, checked: CheckedText): number | undefined {
   if (text.startsWith('!--', from)) return endOfComment(text, from);
   if (OPENER_PUNCTUATION.has(text.charAt(from)) && !LETTER.test(text.charAt(from + 1))) return endOfBogusMarkup(text, from);
-  return MARKUP_START.test(text.charAt(from)) ? endOfTag(text, from, checked) : undefined;
+  if (!MARKUP_START.test(text.charAt(from))) return undefined;
+  const tag = endOfTag(text, from, checked);
+  return tag.ok || isUnclosedTag(text, from, tag.at) ? tag.at : undefined;
 }
 
 function consumeMarkup(text: string, afterOpen: number, kept: string[], checked: CheckedText): number {
@@ -140,9 +157,13 @@ function consumeMarkup(text: string, afterOpen: number, kept: string[], checked:
  * `<` inside a quoted attribute value does not end or restart the tag. A value
  * closes only at the quote form that opened it, so an encoded quote stand-in
  * and a literal quote never pair. A value that holds a `>` is kept only when
- * the rest of the tag is well formed; otherwise the tag ends at that `>`. A tag
- * with no closing `>` is removed up to the next `<` that is outside quotes, or
- * to the end. A `<` left behind by a removed tag joins the text after it, so it
+ * the rest of the tag is well formed; otherwise the tag ends at that `>`. That
+ * check never reads text an earlier check read; a tag whose check would start
+ * there ends at that `>`. A tag with no closing `>` is removed up to the next
+ * `<` that is outside quotes, or to the end, when it is a closing tag or
+ * declaration, when its name is an HTML element, when it contains a name
+ * followed directly by `=`, or when a quoted value carries it past a `<`;
+ * otherwise its `<` is text (`Malt<Hops`, `x<y`). A `<` left behind by a removed tag joins the text after it, so it
  * is looked at again. Block tags (p, div, br) leave a space.
  */
 export function stripMarkup(text: string): string {

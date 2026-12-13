@@ -104,6 +104,7 @@ describe('sanitizeDescription compared with main', () => {
     ["A </P> lager", "A lager"],
     ["Strength ABV > 5%", "Strength ABV > 5%"],
     ["Pours at IBU < 20", "Pours at IBU < 20"],
+    ["x<y", "x<y"],
   ])('cleans %j to what main gave, %j', (raw, expected) => {
     expect(sanitizeDescription(raw)).toBe(expected);
   });
@@ -143,7 +144,6 @@ describe('sanitizeDescription compared with main', () => {
   it.each([
     ["Hops<!-- unclosed", "Hops<!-- unclosed", "Hops"],
     ["Wait <a while", "Wait <a while", "Wait"],
-    ["x<y", "x<y", "x"],
     ["Hazy IPA <!doctype", "Hazy IPA <!doctype", "Hazy IPA"],
     ["Hazy IPA <?php echo", "Hazy IPA <?php echo", "Hazy IPA"],
     ["Hazy IPA <img src=x onerror=alert(1)", "Hazy IPA <img src=x onerror=alert(1)", "Hazy IPA"],
