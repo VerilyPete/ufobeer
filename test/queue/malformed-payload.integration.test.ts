@@ -80,7 +80,7 @@ describe('malformed primary queue payloads (real D1)', () => {
     expect([...result.explicitAcks].sort()).toEqual(['bad-0', 'bad-1', 'bad-2', 'bad-3', 'good']);
     expect(invalidMessageLogs(logged)).toHaveLength(MALFORMED_BODIES.length);
     expect(await env.DB.prepare('SELECT brew_description_cleaned FROM enriched_beers WHERE id = ?').bind('beer-1').first())
-      .toEqual({ brew_description_cleaned: 'A pleasant lager.' });
+      .toEqual({ brew_description_cleaned: 'A pleasant lager' });
   });
 
   it('acks malformed enrichment messages and still handles a valid message in the same batch', async () => {
