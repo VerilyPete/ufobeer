@@ -19,7 +19,7 @@ import { PerplexityError, fetchAbvFromPerplexity } from '../services/perplexity'
 import { ExaError, fetchAbvFromUntappd } from '../services/exa';
 import { trackEnrichment } from '../analytics';
 import { reserveAbvFallbackSlot, reserveEnrichmentSlot } from '../db/quota';
-import { handleDlqStoreFailure, storeDlqMessage } from './dlq';
+import { storeDlqMessage } from './dlq';
 import { STILL_CURRENT_SQL, stillCurrentArgs } from '../db/identity';
 import { ABV_CONFIDENCE_FROM_EXA, ABV_CONFIDENCE_FROM_PERPLEXITY, DEFAULT_EXA_DAILY_LIMIT } from '../constants';
 import { getToday, getMonthStart, getMonthEnd } from '../utils/date';
@@ -166,9 +166,7 @@ export async function handleEnrichmentBatch(
             beerId,
             error: storeError instanceof Error ? storeError.message : String(storeError),
           }));
-          const disposition = handleDlqStoreFailure(message, beerId, batch.queue, 'enrichment-consumer', storeError);
-          if (disposition === 'ack') message.ack();
-          else message.retry();
+          message.retry();
         }
         continue;
       }

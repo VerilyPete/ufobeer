@@ -21,7 +21,7 @@ import { MAX_DLQ_CONSUMER_ATTEMPTS } from '../constants';
  * distinctly-shaped error when this was the final allowed attempt (so Tail
  * Worker alerting can pick it up), and decide ack vs retry accordingly.
  */
-export function handleDlqStoreFailure(
+function handleDlqStoreFailure(
   message: { readonly id: string; readonly attempts: number },
   beerId: string,
   sourceQueue: string,
