@@ -54,6 +54,10 @@ describe('sanitizeDescription a less-than sign before a word that names no eleme
     expect(sanitizeDescription(raw)).toBe(expected);
   });
 
+  it('removes an unclosed tag whose quoted value runs past the next less-than sign', () => {
+    expect(sanitizeDescription("Hazy IPA <zz = 'a<b' and more")).toBe('Hazy IPA');
+  });
+
   it('removes a closed tag whatever its name', () => {
     expect(sanitizeDescription('Brewed in <Texas> with <Citra hops>')).toBe('Brewed in with');
   });
@@ -242,6 +246,9 @@ describe('sanitizeDescription cost', () => {
     ['quoted greater-than signs inside well-formed tags', `<a b='>' c="<d e='>">`],
     ['nested quoted greater-than signs', `<a b='><c d="><e f='>`],
     ['broken hearts', '</3 '],
+    ['less-than signs before plain words', 'Malt<Hops '],
+    ['less-than signs between letters', 'x<y '],
+    ['less-than signs before element names', '<a while '],
   ])('grows linearly with input made of %s', (_case, unit) => {
     const { grownMs, budgetMs } = scalingBudgetMs((size) => sanitizeDescription(unit.repeat(size)), 3_000);
     expect(grownMs).toBeLessThan(budgetMs);
@@ -253,6 +260,7 @@ describe('sanitizeDescription cost', () => {
     ['stray single quotes before quoted greater-than signs', `<a ' b=">" c='`],
     ['stray encoded quotes between tags', `<b> &quot;<a d=foo&quot; d=foo" c=" c='x'`],
     ['comment closers between quoted values', `<a b='x>' c=" c="--><a " c="<a`],
+    ['unclosed plain words whose quoted values run past the next tag', "<zz = 'x' = '"],
   ])('grows linearly with longer units made of %s', (_case, unit) => {
     const { grownMs, budgetMs } = scalingBudgetMs((size) => sanitizeDescription(unit.repeat(size)), 300);
     expect(grownMs).toBeLessThan(budgetMs);
