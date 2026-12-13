@@ -19,7 +19,7 @@ export type EmailCapStore = CooldownStore;
 
 const CAP_KEY = 'email-cap:window';
 
-type WindowState = { readonly windowStart: number; readonly count: number };
+type WindowState = { readonly windowStart: number; readonly count: number; readonly resetsOnWrite?: true };
 
 export type EmailCapResult = {
   readonly allowed: boolean;
@@ -41,6 +41,7 @@ function validWindow(parsed: unknown): WindowState | null {
   if (!('windowStart' in parsed) || !('count' in parsed)) return null;
   const { windowStart, count } = parsed;
   if (typeof windowStart !== 'number' || Number.isNaN(windowStart) || typeof count !== 'number') return null;
+  if (count === -Infinity) return { windowStart, count: wholeCount(count), resetsOnWrite: true };
   return { windowStart, count: wholeCount(count) };
 }
 
@@ -117,9 +118,18 @@ async function readStoredState(store: EmailCapStore): Promise<WindowState | null
   }
 }
 
-async function writeState(store: EmailCapStore, state: WindowState): Promise<boolean> {
+function serialised(options: { readonly state: WindowState; readonly replacing: WindowState | null }): string {
+  if (options.replacing?.resetsOnWrite !== true) return JSON.stringify(options.state);
+  return JSON.stringify({ windowStart: options.state.windowStart, count: Number.NEGATIVE_INFINITY + 1 });
+}
+
+async function writeState(options: {
+  readonly store: EmailCapStore;
+  readonly state: WindowState;
+  readonly replacing: WindowState | null;
+}): Promise<boolean> {
   try {
-    await store.put(CAP_KEY, JSON.stringify(state), { expirationTtl: CAP_TTL_SECONDS });
+    await options.store.put(CAP_KEY, serialised(options), { expirationTtl: CAP_TTL_SECONDS });
     return true;
   } catch (err) {
     console.error('Email-cap store write failed; cap held in-isolate only', err);
@@ -243,7 +253,9 @@ async function storeUnstored(options: {
   readonly pending: ReadonlyArray<UnstoredSend>;
 }): Promise<void> {
   const reconciled = withSends(options.live, options.pending.length);
-  if (reconciled !== null && (await writeState(options.store, reconciled))) forgetUnstored(options.pending);
+  if (reconciled !== null && (await writeState({ store: options.store, state: reconciled, replacing: options.live }))) {
+    forgetUnstored(options.pending);
+  }
 }
 
 async function reserveWithStore(store: EmailCapStore, read: WindowState | null, now: number): Promise<EmailCapResult> {
@@ -271,7 +283,7 @@ async function reserveWithStore(store: EmailCapStore, read: WindowState | null, 
   const after: LocalState = { local: localWindow, observed: observedWindows };
   const next = withReservation(withSends(live, pending.length), now);
 
-  if (await writeState(store, next)) {
+  if (await writeState({ store, state: next, replacing: live })) {
     forgetUnstored(pending);
     observedWindows = openWindows([localView(next), ...observedWindows], now);
     return { allowed: true, degraded: false };
