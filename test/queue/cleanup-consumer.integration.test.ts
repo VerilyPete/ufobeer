@@ -74,6 +74,11 @@ describe('description cleanup consumer (real D1)', () => {
     expect(row).toEqual({ brew_description_cleaned: 'Smooth lager, 5% ABV.', cleanup_source: 'deterministic', abv: 5 });
   });
 
+  it('stores the text after a tag whose unmatched attribute quote meets an apostrophe', async () => {
+    const { row } = await clean("<a title='oops>It's a lager, 5% ABV.</a>");
+    expect(row).toEqual({ brew_description_cleaned: "It's a lager, 5% ABV.", cleanup_source: 'deterministic', abv: 5 });
+  });
+
   it('stores both comparison signs of a description that contains no markup', async () => {
     const { row } = await clean('Pours at IBU < 20 and ABV > 5%');
     expect(row?.brew_description_cleaned).toBe('Pours at IBU < 20 and ABV > 5%.');

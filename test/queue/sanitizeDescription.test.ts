@@ -44,6 +44,22 @@ describe('sanitizeDescription quoted attribute values', () => {
   });
 });
 
+describe('sanitizeDescription an attribute quote that closes in later prose', () => {
+  it.each([
+    ['an apostrophe in the text', "<a title='oops>It's a lager</a>", "It's a lager"],
+    ['a plural possessive in the text', "<a title='oops>The brewers' pick</a>", "The brewers' pick"],
+    ['a quotation in the text', '<b title="oops>He said "hi" to me</b>', 'He said "hi" to me'],
+    ['an apostrophe and no closing tag', "<a title='oops>It's a lager", "It's a lager"],
+    ['a possessive before a greater-than comparison', "<a title='x>Brewers' choice, ABV > 5%", "Brewers' choice, ABV > 5%"],
+    ['a possessive before a bare word and a comparison', "<a title='x>Brewers' choice ABV > 5%", "Brewers' choice ABV > 5%"],
+    ['two apostrophes in a paragraph', "<p class='intro>Hops' bite and malt's sweetness.</p>", "Hops' bite and malt's sweetness."],
+    ['an apostrophe before another tag', "<a title='oops>It's a <b>lager</b>", "It's a lager"],
+    ['a tag inside the unmatched value', "<a title='oops<b>It's a lager</b>", "It's a lager"],
+  ])('ends the tag at its first greater-than sign for %s', (_case, raw, expected) => {
+    expect(sanitizeDescription(raw)).toBe(expected);
+  });
+});
+
 describe('sanitizeDescription prose with comparison signs', () => {
   it.each([
     ['a less-than comparison', 'Pours at IBU < 20', 'Pours at IBU < 20'],
