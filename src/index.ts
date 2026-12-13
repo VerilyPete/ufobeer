@@ -33,7 +33,7 @@ import {
   authorizeUsageReport,
   createRequestContext,
 } from './auth';
-import type { Env, EnrichmentMessage, CleanupMessage } from './types';
+import type { Env, EnrichmentMessage, CleanupMessage, RequestContext } from './types';
 import { ENABLED_STORE_IDS } from './config';
 import { withHandlerResponseHeaders, withResponseHeaders } from './context';
 import {
@@ -130,13 +130,13 @@ export default {
     let storeIdForAnalytics: string | undefined;
 
     // Helper to create response and log audit
-    const respond = async (
+    const respondAs = (context: RequestContext) => async (
       body: string | object | null,
       status: number,
       headers: Record<string, string>,
       error?: string
     ): Promise<Response> => {
-      ctx.waitUntil(writeAuditLog(env.DB, requestContext, request.method, url.pathname, status, error));
+      ctx.waitUntil(writeAuditLog(env.DB, context, request.method, url.pathname, status, error));
 
       trackRequest(env.ANALYTICS, {
         endpoint: url.pathname,
@@ -144,8 +144,8 @@ export default {
         storeId: storeIdForAnalytics,
         statusCode: status,
         errorType: error,
-        clientId: requestContext.clientIdentifier,
-        responseTimeMs: Date.now() - requestContext.startTime,
+        clientId: context.clientIdentifier,
+        responseTimeMs: Date.now() - context.startTime,
         beersReturned: beersReturnedCount,
         upstreamLatencyMs: upstreamLatency,
       });
@@ -155,6 +155,7 @@ export default {
       if (typeof body === 'object') return Response.json(body, { status, headers: responseHeaders });
       return new Response(body, { status, headers: responseHeaders });
     };
+    const respond = respondAs(requestContext);
 
     // Refuse OPTIONS on every path
     //
@@ -260,26 +261,37 @@ export default {
     if (!authResult.valid) {
       return respond({ error: 'Unauthorized' }, 401, {}, 'Invalid API key');
     }
+
+    // Create new context with the authenticated API key hash (RequestContext is readonly).
+    // Override clientIdentifier with apiKeyHash for stable per-key rate limiting —
+    // apiKeyHash is not spoofable (unlike IP-based identifiers in dev/test environments).
+    const authedContext = {
+      ...requestContext,
+      apiKeyHash: authResult.apiKeyHash,
+      clientIdentifier: authResult.apiKeyHash ?? requestContext.clientIdentifier,
+    };
+    const respondAuthed = respondAs(authedContext);
+
     // Route: GET /reports/usage (Grafana). The report token is checked
     // before its limiter, so the app's shipped API key alone can't spend the
     // dashboard's bucket, and the route returns before the shared per-key
     // limiter, so reports never use /beers capacity.
     if (url.pathname === '/reports/usage' && request.method === 'GET') {
       if (!(await authorizeUsageReport(request, env))) {
-        return respond({ error: 'Unauthorized', requestId: requestContext.requestId }, 401, {}, 'Invalid report token');
+        return respondAuthed({ error: 'Unauthorized', requestId: requestContext.requestId }, 401, {}, 'Invalid report token');
       }
       const reportLimit = await checkRateLimit(env.DB, USAGE_REPORT_RATE_LIMIT_KEY, USAGE_REPORT_RATE_LIMIT_RPM);
       if (!reportLimit.allowed) {
         trackRateLimit(env.ANALYTICS, USAGE_REPORT_RATE_LIMIT_KEY, url.pathname);
         if (reportLimit.degraded) {
-          return respond(
+          return respondAuthed(
             { error: 'Service temporarily unavailable', requestId: requestContext.requestId },
             503,
             { 'Retry-After': '10' },
             'Rate limiter unavailable (reports)'
           );
         }
-        return respond(
+        return respondAuthed(
           { error: 'Rate limit exceeded', requestId: requestContext.requestId },
           429,
           {
@@ -298,7 +310,7 @@ export default {
       };
       const query = parseUsageReportQuery(url.searchParams, Date.now());
       if (!query.ok) {
-        return respond(
+        return respondAuthed(
           { error: 'Invalid report query', detail: query.error, requestId: requestContext.requestId },
           400,
           reportHeaders,
@@ -314,7 +326,7 @@ export default {
           rowBudget: USAGE_REPORT_ROW_BUDGET,
           requestId: requestContext.requestId,
         });
-        return respond(
+        return respondAuthed(
           {
             error: 'Usage report over budget',
             code: 'usage_report_over_budget',
@@ -326,17 +338,8 @@ export default {
           'Usage report over budget'
         );
       }
-      return respond(report.rows, 200, reportHeaders);
+      return respondAuthed(report.rows, 200, reportHeaders);
     }
-
-    // Create new context with the authenticated API key hash (RequestContext is readonly).
-    // Override clientIdentifier with apiKeyHash for stable per-key rate limiting —
-    // apiKeyHash is not spoofable (unlike IP-based identifiers in dev/test environments).
-    const authedContext = {
-      ...requestContext,
-      apiKeyHash: authResult.apiKeyHash,
-      clientIdentifier: authResult.apiKeyHash ?? requestContext.clientIdentifier,
-    };
 
     // Route: POST /usage. Routed before the shared per-key limiter: every
     // install shares one API key, so that bucket is fleet-wide and telemetry
@@ -352,14 +355,14 @@ export default {
       if (!usageLimit.allowed) {
         trackRateLimit(env.ANALYTICS, requestContext.clientIdentifier, url.pathname);
         if (usageLimit.degraded) {
-          return respond(
+          return respondAuthed(
             { error: 'Service temporarily unavailable', requestId: authedContext.requestId },
             503,
             { 'Retry-After': '10' },
             'Rate limiter unavailable (usage)'
           );
         }
-        return respond(
+        return respondAuthed(
           { error: 'Rate limit exceeded', requestId: authedContext.requestId },
           429,
           {
@@ -397,14 +400,14 @@ export default {
       trackRateLimit(env.ANALYTICS, authedContext.clientIdentifier, url.pathname);
       if (rateLimitResult.degraded) {
         // Limiter could not run (D1 error) — fail closed as transient, not 429.
-        return respond(
+        return respondAuthed(
           { error: 'Service temporarily unavailable', requestId: authedContext.requestId },
           503,
           { 'Retry-After': '10' },
           'Rate limiter unavailable'
         );
       }
-      return respond(
+      return respondAuthed(
         { error: 'Rate limit exceeded', requestId: authedContext.requestId },
         429,
         {
@@ -430,7 +433,7 @@ export default {
       const storeId = url.searchParams.get('sid');
 
       if (!storeId) {
-        return respond(
+        return respondAuthed(
           { error: 'Missing required parameter: sid', requestId: authedContext.requestId },
           400,
           rateLimitHeaders
@@ -438,7 +441,7 @@ export default {
       }
 
       if (!ENABLED_STORE_IDS.has(storeId)) {
-        return respond(
+        return respondAuthed(
           { error: 'Invalid store ID', requestId: authedContext.requestId },
           400,
           rateLimitHeaders
@@ -490,14 +493,14 @@ export default {
       if (!syncRateLimitResult.allowed) {
         trackRateLimit(env.ANALYTICS, authedContext.clientIdentifier, url.pathname);
         if (syncRateLimitResult.degraded) {
-          return respond(
+          return respondAuthed(
             { error: 'Service temporarily unavailable', requestId: authedContext.requestId },
             503,
             { 'Retry-After': '10' },
             'Rate limiter unavailable (sync)'
           );
         }
-        return respond(
+        return respondAuthed(
           {
             error: 'Rate limit exceeded for sync endpoint',
             requestId: authedContext.requestId,
@@ -549,7 +552,7 @@ export default {
           adminSecretHash,
           { statusCode: 403, outcome: 'denied', failureReason: adminAuth.error }
         ));
-        return respond(
+        return respondAuthed(
           { error: adminAuth.error || 'Unauthorized', requestId: authedContext.requestId },
           403,
           rateLimitHeaders,
@@ -758,14 +761,14 @@ export default {
       }
 
       // Admin route not found
-      return respond(
+      return respondAuthed(
         { error: 'Admin endpoint not found', requestId: authedContext.requestId },
         404,
         rateLimitHeaders
       );
     }
 
-    return respond(
+    return respondAuthed(
       { error: 'Not Found', requestId: authedContext.requestId },
       404,
       rateLimitHeaders
