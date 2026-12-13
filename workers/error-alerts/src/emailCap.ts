@@ -60,12 +60,19 @@ function parseState(raw: string | null): WindowState | null {
 // older one and never ends sooner than main's would. At
 // most MAX_REMEMBERED_WINDOWS observed windows are kept: one that a newer,
 // at least as full window outlasts is dropped, and past the bound the
-// fullest are kept. A stored window that starts in the future is treated as
-// starting now. When KV cannot be read at all, this state alone bounds
-// volume — same rationale as cooldown.ts's in-isolate tier.
+// fullest are kept. A stored window that starts in the future keeps its
+// stored start in KV and counts against the cap whenever it is read, as on
+// main; locally it is remembered from when this isolate first read it, for
+// one window, however often it is read again. When KV cannot be read at
+// all, this state alone bounds volume — same rationale as cooldown.ts's
+// in-isolate tier.
 let localWindow: WindowState | undefined;
 let degradedWindow: WindowState | undefined;
 let observedWindows: ReadonlyArray<WindowState> = [];
+
+type FutureAnchor = { readonly storedStart: number; readonly firstSeen: number };
+
+let futureAnchors: ReadonlyArray<FutureAnchor> = [];
 
 export const MAX_REMEMBERED_WINDOWS = MAX_EMAILS_PER_WINDOW;
 
@@ -77,6 +84,7 @@ export function resetFallbackForTesting(): void {
   localWindow = undefined;
   degradedWindow = undefined;
   observedWindows = [];
+  futureAnchors = [];
 }
 
 const STORE_UNAVAILABLE = Symbol('store-unavailable');
@@ -107,9 +115,19 @@ function openWindow(state: WindowState | null | undefined, now: number): WindowS
   return state;
 }
 
-function startedByNow(state: WindowState | null, now: number): WindowState | null {
-  if (state === null || state.windowStart <= now) return state;
-  return { windowStart: now, count: state.count };
+function anchorsAfterRead(stored: WindowState | null, now: number): ReadonlyArray<FutureAnchor> {
+  const current = futureAnchors.filter((anchor) => now - anchor.storedStart < COOLDOWN_MS);
+  if (stored === null || stored.windowStart <= now) return current;
+  if (current.some((anchor) => anchor.storedStart === stored.windowStart)) return current;
+  return [...current, { storedStart: stored.windowStart, firstSeen: now }].slice(-MAX_REMEMBERED_WINDOWS);
+}
+
+function localStart(storedStart: number): number {
+  return futureAnchors.find((anchor) => anchor.storedStart === storedStart)?.firstSeen ?? storedStart;
+}
+
+function localView(stored: WindowState | null): WindowState | null {
+  return stored === null ? null : { windowStart: localStart(stored.windowStart), count: stored.count };
 }
 
 function cappedCount(window: WindowState): number {
@@ -144,10 +162,12 @@ function openWindows(states: ReadonlyArray<WindowState | null | undefined>, now:
 }
 
 function mostCounted(live: WindowState, remembered: ReadonlyArray<WindowState>): WindowState {
-  return remembered.reduce(
-    (most, window) => (window.windowStart === most.windowStart && window.count > most.count ? window : most),
-    live,
+  const start = localStart(live.windowStart);
+  const count = remembered.reduce(
+    (most, window) => (window.windowStart === start ? Math.max(most, window.count) : most),
+    live.count,
   );
+  return { windowStart: live.windowStart, count };
 }
 
 function windowToWrite(options: {
@@ -212,13 +232,14 @@ function reserveWithoutStore(now: number): EmailCapResult {
 type LocalState = { readonly local: WindowState | undefined; readonly observed: ReadonlyArray<WindowState> };
 
 async function reserveWithStore(store: EmailCapStore, read: WindowState | null, now: number): Promise<EmailCapResult> {
-  const live = openWindow(startedByNow(read, now), now);
+  const live = openWindow(read, now);
+  futureAnchors = anchorsAfterRead(live, now);
   const remembered = observedWindows;
-  const known = openWindows([live, ...remembered], now);
+  const known = openWindows([localView(live), ...remembered], now);
   const local = openWindow(localWindow, now);
   observedWindows = known;
 
-  if ([...known, local].some(isExhausted)) {
+  if ([live, ...known, local].some(isExhausted)) {
     await storeRememberedCount({ store, live, remembered });
     return { allowed: false, degraded: false };
   }
@@ -227,7 +248,7 @@ async function reserveWithStore(store: EmailCapStore, read: WindowState | null, 
   localWindow = withReservation(local, now);
   const reserved = known.map((window) => withReservation(window, now));
   const next = windowToWrite({ live, remembered, now });
-  observedWindows = openWindows([next, ...reserved], now);
+  observedWindows = openWindows([localView(next), ...reserved], now);
   const after: LocalState = { local: localWindow, observed: observedWindows };
 
   if (await writeState(store, next)) {
