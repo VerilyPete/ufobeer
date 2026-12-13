@@ -93,6 +93,29 @@ function extractErrorMessage(body: Record<string, unknown>): string | undefined 
   return undefined;
 }
 
+const ROUTE_METHODS: ReadonlyMap<string, string> = new Map([
+  ['/beers', 'GET'],
+  ['/beers/batch', 'POST'],
+  ['/beers/sync', 'POST'],
+  ['/usage', 'POST'],
+  ['/reports/usage', 'GET'],
+]);
+
+const ADMIN_ROUTE_METHODS: ReadonlyMap<string, string> = new Map([
+  ['/admin/dlq', 'GET'],
+  ['/admin/dlq/stats', 'GET'],
+  ['/admin/dlq/replay', 'POST'],
+  ['/admin/dlq/acknowledge', 'POST'],
+  ['/admin/enrich/trigger', 'POST'],
+  ['/admin/cleanup/trigger', 'POST'],
+]);
+
+function disallowedMethodAllow(routes: ReadonlyMap<string, string>, pathname: string, method: string): string | null {
+  const allowed = routes.get(pathname);
+  if (allowed === undefined || allowed === method) return null;
+  return allowed;
+}
+
 // ============================================================================
 // Admin Response Analytics Helper
 // ============================================================================
@@ -236,27 +259,6 @@ export default {
       return handleHealthCheck(env);
     }
 
-    // Restrict fresh=true (GET /beers cache bypass) to admin-authenticated
-    // callers. A normal — or absent — mobile credential must not be able to
-    // force a Flying Saucer refetch plus D1 write on every request; verified
-    // zero client impact (the mobile app never sends `fresh`). Checked before
-    // the general API-key gate below so a caller with no key at all and a
-    // caller with a plain app key both get the same 403 here, rather than
-    // the no-key case surfacing as a 401 that leaks nothing about `fresh`.
-    // The cron/scheduled path is unaffected — it calls refreshTaplistForStore()
-    // directly and never goes through this HTTP route.
-    if (url.pathname === '/beers' && url.searchParams.get('fresh') === 'true') {
-      const freshAuth = await authorizeAdmin(request, env, requestContext);
-      if (!freshAuth.authorized) {
-        return respond(
-          { error: 'fresh=true requires admin credentials', requestId: requestContext.requestId },
-          403,
-          {},
-          'fresh bypass denied'
-        );
-      }
-    }
-
     // Authenticate
     const authResult = await validateApiKey(request, env, requestContext);
     if (!authResult.valid) {
@@ -272,6 +274,48 @@ export default {
       clientIdentifier: authResult.apiKeyHash ?? requestContext.clientIdentifier,
     };
     const respondAuthed = respondAs(authedContext);
+    const methodNotAllowed = (allow: string): Promise<Response> => respondAuthed(
+      { error: 'Method Not Allowed', requestId: authedContext.requestId },
+      405,
+      { Allow: allow },
+      'Method not allowed'
+    );
+
+    const routeAllow = disallowedMethodAllow(ROUTE_METHODS, url.pathname, request.method);
+    if (routeAllow !== null) {
+      return methodNotAllowed(routeAllow);
+    }
+
+    // Restrict fresh=true (GET /beers cache bypass) to admin-authenticated
+    // callers. A normal mobile credential must not be able to force a Flying
+    // Saucer refetch plus D1 write on every request; verified zero client
+    // impact (the mobile app never sends `fresh`). The cron/scheduled path is
+    // unaffected — it calls refreshTaplistForStore() directly and never goes
+    // through this HTTP route.
+    const freshRequested = url.pathname === '/beers' && url.searchParams.get('fresh') === 'true';
+    const freshAdminSecretHash = freshRequested ? await hashApiKey(request.headers.get('X-Admin-Secret') || '') : '';
+    if (freshRequested) {
+      const freshAuth = await authorizeAdmin(request, env, authedContext);
+      if (!freshAuth.authorized) {
+        ctx.waitUntil(writeAdminAuditLog(
+          env.DB, authedContext, 'beers_fresh_denied', {}, freshAdminSecretHash,
+          { statusCode: 403, outcome: 'denied', failureReason: freshAuth.error }
+        ));
+        return respondAuthed(
+          { error: 'fresh=true requires admin credentials', requestId: authedContext.requestId },
+          403,
+          {},
+          'fresh bypass denied'
+        );
+      }
+    }
+    const auditFresh = (statusCode: number, outcome: 'success' | 'failed', details: Record<string, unknown> = {}): void => {
+      if (!freshRequested) return;
+      ctx.waitUntil(writeAdminAuditLog(
+        env.DB, authedContext, 'beers_fresh', details, freshAdminSecretHash,
+        { statusCode, outcome }
+      ));
+    };
 
     // Route: GET /reports/usage (Grafana). The report token is checked
     // before its limiter, so the app's shipped API key alone can't spend the
@@ -400,6 +444,7 @@ export default {
     if (!rateLimitResult.allowed) {
       if (rateLimitResult.degraded) {
         // Limiter could not run (D1 error) — fail closed as transient, not 429.
+        auditFresh(503, 'failed');
         return respondAuthed(
           { error: 'Service temporarily unavailable', requestId: authedContext.requestId },
           503,
@@ -408,6 +453,7 @@ export default {
         );
       }
       trackRateLimit(env.ANALYTICS, authedContext.clientIdentifier, url.pathname);
+      auditFresh(429, 'failed');
       return respondAuthed(
         { error: 'Rate limit exceeded', requestId: authedContext.requestId },
         429,
@@ -434,6 +480,7 @@ export default {
       const storeId = url.searchParams.get('sid');
 
       if (!storeId) {
+        auditFresh(400, 'failed');
         return respondAuthed(
           { error: 'Missing required parameter: sid', requestId: authedContext.requestId },
           400,
@@ -442,6 +489,7 @@ export default {
       }
 
       if (!ENABLED_STORE_IDS.has(storeId)) {
+        auditFresh(400, 'failed', { store_id: storeId });
         return respondAuthed(
           { error: 'Invalid store ID', requestId: authedContext.requestId },
           400,
@@ -450,8 +498,10 @@ export default {
       }
 
       storeIdForAnalytics = storeId;
-      const freshRequested = url.searchParams.get('fresh') === 'true';
-      const result = await handleBeerList(request, env, ctx, rateLimitHeaders, authedContext, storeId, freshRequested);
+      const result = await handleBeerList(request, env, ctx, rateLimitHeaders, authedContext, storeId, freshRequested).catch((error: unknown) => {
+        auditFresh(500, 'failed', { store_id: storeId });
+        throw error;
+      });
       beersReturnedCount = result.beersReturned;
       upstreamLatency = result.upstreamLatencyMs;
 
@@ -467,6 +517,8 @@ export default {
         cacheOutcome: result.cacheOutcome,
       });
       ctx.waitUntil(writeAuditLog(env.DB, authedContext, request.method, url.pathname, result.response.status));
+      const refreshed = result.cacheOutcome === 'bypass' && (result.response.status === 200 || result.response.status === 304);
+      auditFresh(result.response.status, refreshed ? 'success' : 'failed', { store_id: storeId });
 
       return withHandlerResponseHeaders(result.response);
     }
@@ -559,6 +611,11 @@ export default {
           rateLimitHeaders,
           'Admin auth failed'
         );
+      }
+
+      const adminRouteAllow = disallowedMethodAllow(ADMIN_ROUTE_METHODS, url.pathname, request.method);
+      if (adminRouteAllow !== null) {
+        return methodNotAllowed(adminRouteAllow);
       }
 
       // Route: GET /admin/dlq
