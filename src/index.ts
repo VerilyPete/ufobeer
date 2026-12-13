@@ -282,7 +282,6 @@ export default {
       }
       const reportLimit = await checkRateLimit(env.DB, USAGE_REPORT_RATE_LIMIT_KEY, USAGE_REPORT_RATE_LIMIT_RPM);
       if (!reportLimit.allowed) {
-        trackRateLimit(env.ANALYTICS, USAGE_REPORT_RATE_LIMIT_KEY, url.pathname);
         if (reportLimit.degraded) {
           return respondAuthed(
             { error: 'Service temporarily unavailable', requestId: requestContext.requestId },
@@ -291,6 +290,7 @@ export default {
             'Rate limiter unavailable (reports)'
           );
         }
+        trackRateLimit(env.ANALYTICS, USAGE_REPORT_RATE_LIMIT_KEY, url.pathname);
         return respondAuthed(
           { error: 'Rate limit exceeded', requestId: requestContext.requestId },
           429,
@@ -353,7 +353,6 @@ export default {
         USAGE_RATE_LIMIT_RPM
       );
       if (!usageLimit.allowed) {
-        trackRateLimit(env.ANALYTICS, requestContext.clientIdentifier, url.pathname);
         if (usageLimit.degraded) {
           return respondAuthed(
             { error: 'Service temporarily unavailable', requestId: authedContext.requestId },
@@ -362,6 +361,7 @@ export default {
             'Rate limiter unavailable (usage)'
           );
         }
+        trackRateLimit(env.ANALYTICS, requestContext.clientIdentifier, url.pathname);
         return respondAuthed(
           { error: 'Rate limit exceeded', requestId: authedContext.requestId },
           429,
@@ -397,7 +397,6 @@ export default {
     const rateLimitResult = await checkRateLimit(env.DB, authedContext.clientIdentifier, rateLimit);
 
     if (!rateLimitResult.allowed) {
-      trackRateLimit(env.ANALYTICS, authedContext.clientIdentifier, url.pathname);
       if (rateLimitResult.degraded) {
         // Limiter could not run (D1 error) — fail closed as transient, not 429.
         return respondAuthed(
@@ -407,6 +406,7 @@ export default {
           'Rate limiter unavailable'
         );
       }
+      trackRateLimit(env.ANALYTICS, authedContext.clientIdentifier, url.pathname);
       return respondAuthed(
         { error: 'Rate limit exceeded', requestId: authedContext.requestId },
         429,
@@ -491,7 +491,6 @@ export default {
       const syncRateLimitResult = await checkRateLimit(env.DB, syncRateLimitKey, SYNC_CONSTANTS.RATE_LIMIT_RPM);
 
       if (!syncRateLimitResult.allowed) {
-        trackRateLimit(env.ANALYTICS, authedContext.clientIdentifier, url.pathname);
         if (syncRateLimitResult.degraded) {
           return respondAuthed(
             { error: 'Service temporarily unavailable', requestId: authedContext.requestId },
@@ -500,6 +499,7 @@ export default {
             'Rate limiter unavailable (sync)'
           );
         }
+        trackRateLimit(env.ANALYTICS, authedContext.clientIdentifier, url.pathname);
         return respondAuthed(
           {
             error: 'Rate limit exceeded for sync endpoint',
