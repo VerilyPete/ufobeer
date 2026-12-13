@@ -288,8 +288,10 @@ budget spent. A 204 tells the client to delete the batch.
 ### GET /health
 
 Health check with quota status. No credentials needed; it is still covered by
-the 30/min pre-auth per-IP limit. `GET /livez` is a cheaper probe that touches
-no D1 and returns `{"status": "ok"}`.
+the 30/min pre-auth per-IP limit. `GET /livez` is a cheaper probe that skips the
+health queries and returns `{"status": "ok"}`, but it still runs behind the same
+D1-backed pre-auth limiter, so during a D1 outage either endpoint can return the
+limiter's `503`.
 
 **Response:** `200`, or `503` with
 `{"status": "error", "database": "disconnected", "error": "Database connection failed"}`
@@ -316,7 +318,6 @@ All admin endpoints need `X-API-Key` and `X-Admin-Secret` (403 without a valid s
 
 Manually trigger enrichment processing for beers missing ABV.
 
-**Query Parameters:**
 JSON body (optional, may be empty; unknown fields are a 400):
 - `limit` (optional) - Max beers to queue, 1-100 (default: 50)
 - `exclude_failures` (optional) - Skip beers with a pending DLQ entry (default: false)
@@ -394,7 +395,7 @@ List dead letter queue messages.
         "failed_at": 1704067200000,
         "failure_count": 3,
         "failure_reason": "Perplexity API timeout",
-        "source_queue": "beer-enrichment",
+        "source_queue": "beer-enrichment-dlq",
         "status": "pending",
         "replay_count": 0,
         "replayed_at": null,
@@ -403,8 +404,8 @@ List dead letter queue messages.
     ],
     "total_count": 15,
     "limit": 50,
-    "next_cursor": "eyJpZCI6MX0",
-    "has_more": true
+    "next_cursor": null,
+    "has_more": false
   }
 }
 ```
@@ -508,7 +509,7 @@ Public endpoints return a flat JSON error with `error` and, usually, `requestId`
 }
 ```
 
-Admin handlers use a nested shape:
+Admin handlers mostly use a nested shape:
 
 ```json
 {
@@ -518,7 +519,12 @@ Admin handlers use a nested shape:
 }
 ```
 
-A failed admin authentication is the flat shape with status 403.
+Two cases are flat instead: a failed admin authentication (status 403) and an
+invalid request body on `POST /admin/enrich/trigger` (400,
+`{"error": "Invalid request body", "requestId": "…"}`). Validation errors on the
+other admin endpoints, such as a bad `cursor` on `GET /admin/dlq` or an invalid
+body on `POST /admin/cleanup/trigger`, are nested. Check the `error` field's
+type before reading it.
 
 ### Common Status Codes
 - `400` - Bad request (missing params, invalid input)
