@@ -9,6 +9,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 import { PERPLEXITY_MAX_COMPLETION_TOKENS } from '../../src/constants';
 import { fetchAbvFromPerplexity } from '../../src/services/perplexity';
 import type { Env } from '../../src/types';
+import { redirectingUpstream } from '../support/redirectingUpstream';
 
 const realFetch = globalThis.fetch;
 
@@ -331,6 +332,21 @@ describe('fetchAbvFromPerplexity', () => {
   });
 
   describe('error handling', () => {
+    it.each([301, 302, 307, 308] as const)('treats a %i redirect as an http error and never follows it', async (status) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const upstream = redirectingUpstream({
+        status,
+        location: 'https://attacker.example/v1/sonar',
+        redirectedBody: () => Response.json({ choices: [{ message: { content: '6.5' } }] }),
+      });
+      globalThis.fetch = upstream.fetch;
+
+      await expect(
+        fetchAbvFromPerplexity(createMockEnv(), 'Test Beer', 'Test Brewery')
+      ).rejects.toMatchObject({ kind: 'http', status });
+      expect(upstream.followedTo).toEqual([]);
+    });
+
     it('should throw on 429 rate limit error', async () => {
       const { mockFetch } = setupMockFetch();
       vi.spyOn(console, 'error').mockImplementation(() => {});

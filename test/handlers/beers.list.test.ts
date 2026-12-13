@@ -21,6 +21,7 @@ import {
   MAX_FLYING_SAUCER_RESPONSE_ITEMS,
   MAX_FLYING_SAUCER_RECORD_SERIALIZED_BYTES,
 } from '../../src/constants';
+import { redirectingUpstream } from '../support/redirectingUpstream';
 
 // ============================================================================
 // Mock Modules
@@ -311,6 +312,62 @@ describe('handleBeerList', () => {
       expect(result.response.status).toBe(500);
       const body = await result.response.json() as { error: string };
       expect(body.error).toBe('Internal Server Error');
+    });
+
+    it.each([301, 302, 307, 308] as const)('answers 502 for a %i redirect on a cold cache and never follows it', async (status) => {
+      const upstream = redirectingUpstream({
+        status,
+        location: 'http://attacker.example/bk-store-json.php?sid=13885',
+        redirectedBody: () => Response.json(createFlyingSaucerResponse([createBeer({ id: 'injected' })])),
+      });
+      globalThis.fetch = upstream.fetch;
+      const { ctx } = createMockExecutionContext();
+
+      const result = await handleBeerList(mockRequest, createMockEnv(), ctx, mockHeaders, createMockReqCtx(), '13885');
+
+      expect(result.response.status).toBe(502);
+      expect(await result.response.json()).toEqual({ error: 'Upstream Error' });
+      expect(upstream.followedTo).toEqual([]);
+    });
+
+    it('serves the stale cache for a redirect and never follows it', async () => {
+      const upstream = redirectingUpstream({
+        status: 302,
+        location: 'http://attacker.example/bk-store-json.php?sid=13885',
+        redirectedBody: () => Response.json(createFlyingSaucerResponse([createBeer({ id: 'injected' })])),
+      });
+      globalThis.fetch = upstream.fetch;
+      const cachedBeers = [createCachedBeer({ id: 'cached' })];
+      vi.mocked(getCachedTaplist).mockResolvedValue(createCachedTaplistRow({
+        response_json: JSON.stringify(cachedBeers),
+        cached_at: Date.now() - 600_000,
+      }));
+      vi.mocked(parseCachedBeers).mockReturnValue(cachedBeers);
+      const { ctx } = createMockExecutionContext();
+
+      const result = await handleBeerList(mockRequest, createMockEnv(), ctx, mockHeaders, createMockReqCtx(), '13885');
+
+      expect(result.response.status).toBe(200);
+      expect(result.cacheOutcome).toBe('stale');
+      const body = await result.response.json() as { source: string; beers: Array<{ id: string }> };
+      expect(body.source).toBe('stale');
+      expect(body.beers.map(beer => beer.id)).toEqual(['cached']);
+      expect(upstream.followedTo).toEqual([]);
+    });
+
+    it('fails the cron refresh for a redirect and never follows it', async () => {
+      const upstream = redirectingUpstream({
+        status: 301,
+        location: 'http://attacker.example/bk-store-json.php?sid=13885',
+        redirectedBody: () => Response.json(createFlyingSaucerResponse([createBeer({ id: 'injected' })])),
+      });
+      globalThis.fetch = upstream.fetch;
+      const { ctx } = createMockExecutionContext();
+
+      const result = await refreshTaplistForStore(createMockEnv(), ctx, '13885', 'test-request-id');
+
+      expect(result).toMatchObject({ success: false, beersRefreshed: 0 });
+      expect(upstream.followedTo).toEqual([]);
     });
 
     it('calls Flying Saucer API with correct URL and headers', async () => {
