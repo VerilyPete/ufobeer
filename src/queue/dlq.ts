@@ -122,7 +122,7 @@ export async function handleDlqBatch(
         errorType: 'db_write_error',
       });
 
-      // With max_retries: MAX_DLQ_CONSUMER_ATTEMPTS, retry() will requeue
+      // With max_retries: DLQ_CONSUMER_MAX_RETRIES, retry() will requeue
       // the message. On the final allowed attempt, log loudly instead of
       // retrying into what the platform will drop anyway (see
       // handleDlqStoreFailure / MAX_DLQ_CONSUMER_ATTEMPTS above).
