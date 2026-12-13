@@ -35,6 +35,7 @@ describe('sanitizeDescription a less-than sign before a word that names no eleme
     ['a long description', '<Citra hops and a long description', '<Citra hops and a long description'],
     ['a single word', '<Hops', '<Hops'],
     ['a word before a later tag', 'Malt<Hops and <b>Citra</b>', 'Malt<Hops and Citra'],
+    ['a word after a less-than sign left by a removed tag', 'Hazy <<b>Hops and more', 'Hazy <Hops and more'],
   ])('keeps %s', (_case, raw, expected) => {
     expect(sanitizeDescription(raw)).toBe(expected);
   });
