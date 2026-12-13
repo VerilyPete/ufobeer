@@ -140,7 +140,8 @@ export async function getEnrichmentForBeerIds(
  * 4. Otherwise the first bare percentage: "5.2%" or "8%"
  *
  * A labelled number after a comparison ("<5% ABV", "under 5% ABV") is read
- * only when no other labelled number is present.
+ * only when no other labelled number is present. An arrow ("->", "=>") is
+ * not a comparison.
  *
  * Labelled values up to 30% are accepted (strong ales are printed as
  * "21% abv"); a bare percentage above 20% is treated as unrelated.
@@ -155,7 +156,7 @@ export function extractABV(description: string | undefined): number | null {
   const num = String.raw`(?<!\d)(?<!(?:^|[^A-Za-z])[.,])(\d+(?:\.\d+)?)(?![.,]\d)`;
   const percent = String.raw`(?:%|percent\b|per cent\b)`;
   const label = String.raw`(?:ABV\b|alc\b|alcohol\b(?![\s\-–—]*free))`;
-  const comparison = String.raw`(?:[<>\u2264\u2265]=?|\b(?:under|below|less\s+than|over|above|more\s+than|up\s+to))\s*`;
+  const comparison = String.raw`(?:<=?|(?<![-=])>=?|[\u2264\u2265]=?|\b(?:under|below|less\s+than|over|above|more\s+than|up\s+to))\s*`;
   const labelledPatterns = (number: string): RegExp[] => [
     new RegExp(String.raw`${number}\s*${percent}\s*${label}`, 'gi'),
     new RegExp(String.raw`${label}[:\s\-–]*${number}\s*${percent}`, 'gi'),
