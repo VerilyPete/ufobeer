@@ -109,10 +109,33 @@ function timeRedaction(text: string): number {
   return performance.now() - started;
 }
 
+const SCALING_BASE_REPEATS = 10_000;
+const SCALING_FACTOR = 4;
+const SCALING_ALLOWANCE = 2;
+const SCALING_TEST_TIMEOUT_MS = 60_000;
+
+const scalingInputs: ReadonlyArray<{ readonly name: string; readonly build: (repeats: number) => string }> = [
+  { name: "'%3D' run between letters", build: (repeats) => `a${'%3D'.repeat(repeats)}a` },
+];
+
 describe('redact: adversarial input', () => {
   it.each(adversarialInputs)('redacts 32 KB of $name within a linear-time budget', ({ text }) => {
     expect(timeRedaction(text)).toBeLessThan(LINEAR_TIME_BUDGET_MS);
   });
+
+  it.each(scalingInputs)(
+    'redacts $name in time that grows linearly with its length',
+    ({ build }) => {
+      const base = build(SCALING_BASE_REPEATS);
+      const scaled = build(SCALING_BASE_REPEATS * SCALING_FACTOR);
+      timeRedaction(base);
+      const baseMs = timeRedaction(base);
+      const scaledMs = timeRedaction(scaled);
+
+      expect(scaledMs).toBeLessThan(Math.max(baseMs * SCALING_FACTOR * SCALING_ALLOWANCE, LINEAR_TIME_BUDGET_MS));
+    },
+    SCALING_TEST_TIMEOUT_MS,
+  );
 
   it('still redacts an email address that follows a long run of local-part characters', () => {
     const text = `${'a-'.repeat(2000)} then user@example.com`;
