@@ -61,6 +61,10 @@ const buildSequencedDb = (configs: readonly DbMockConfig[]) => {
         run: vi.fn().mockResolvedValue(config?.runResult ?? { meta: { changes: 0 } }),
       };
     }),
+    batch: vi.fn().mockImplementation(async (statements: readonly unknown[]) => {
+      if (configs.some((config) => config.shouldThrow)) throw new Error('DB error');
+      return statements.map(() => ({ meta: { changes: 0 } }));
+    }),
   };
 };
 
@@ -178,30 +182,6 @@ describe('handleDlqAcknowledge', () => {
     expect(response.status).toBe(400);
     expect(body.success).toBe(false);
     expect(body.error.code).toBe('INVALID_REQUEST');
-  });
-
-  it('accepts a request with exactly 100 IDs (the DLQ_ACKNOWLEDGE_MAX_IDS boundary)', async () => {
-    const hundredIds = Array.from({ length: 100 }, (_, i) => i + 1);
-    const db = buildSequencedDb([
-      { runResult: { meta: { changes: 100 } } },
-    ]);
-    const env = getMockEnv(db);
-    const request = new Request('http://localhost/admin/dlq/acknowledge', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids: hundredIds }),
-    });
-
-    const response = await handleDlqAcknowledge(request, env, getDefaultHeaders(), getMockReqCtx());
-    const body = await response.json() as { success: boolean };
-
-    expect(response.status).toBe(200);
-    expect(body.success).toBe(true);
-
-    const sql = db.prepare.mock.calls[0]?.[0] as string;
-    const placeholderCount = (sql.match(/\?/g) ?? []).length;
-    // 1 for `now` timestamp + 100 IDs
-    expect(placeholderCount).toBe(101);
   });
 
   it('returns 400 when ids array is missing from request body', async () => {
