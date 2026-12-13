@@ -9,6 +9,7 @@ import { isQuoteStandIn } from './encodedQuotes';
 const MARKUP_START = /[a-z!/?]/i;
 const WORD_CHARACTER = /\w/;
 const LETTER = /[a-z]/i;
+const OPENER_PUNCTUATION: ReadonlySet<string> = new Set(['/', '!', '?']);
 const WHITESPACE = /\s/;
 const ATTRIBUTE_NAME_START = /[a-z_:]/i;
 const ATTRIBUTE_NAME_CHARACTER = /[\w:.-]/;
@@ -91,7 +92,7 @@ function endOfTag(text: string, from: number): number {
   return text.length;
 }
 
-function endOfBogusEndTag(text: string, from: number): number | undefined {
+function endOfBogusMarkup(text: string, from: number): number | undefined {
   for (let index = from; index < text.length; index += 1) {
     const character = text.charAt(index);
     if (character === '>') return index + 1;
@@ -103,7 +104,7 @@ function endOfBogusEndTag(text: string, from: number): number | undefined {
 function endOfMarkup(text: string, from: number): number | undefined {
   if (from >= text.length) return undefined;
   if (text.startsWith('!--', from)) return endOfComment(text, from);
-  if (text.charAt(from) === '/' && !LETTER.test(text.charAt(from + 1))) return endOfBogusEndTag(text, from);
+  if (OPENER_PUNCTUATION.has(text.charAt(from)) && !LETTER.test(text.charAt(from + 1))) return endOfBogusMarkup(text, from);
   return MARKUP_START.test(text.charAt(from)) ? endOfTag(text, from) : undefined;
 }
 
@@ -121,15 +122,15 @@ function consumeMarkup(text: string, afterOpen: number, kept: string[]): number 
 
 /**
  * Remove tags and comments, keeping the text between them. A `<` that does not
- * open markup (`<3`, `IBU < 20`) stays, and so does a `</` before no tag name
- * (`</3`) unless a `>` closes it before the next `<`. A `>` or `<` inside a
- * quoted attribute value does not end or restart the tag. A value closes only
- * at the quote form that opened it, so an encoded quote stand-in and a literal
- * quote never pair. A value that holds a `>` is kept only when the rest of the
- * tag is well formed; otherwise the tag ends at that `>`. A tag with no closing
- * `>` is removed up to the next `<` that is outside quotes, or to the end. A
- * `<` left behind by a removed tag joins the text after it, so it is looked at
- * again. Block tags (p, div, br) leave a space.
+ * open markup (`<3`, `IBU < 20`) stays, and so does a `</`, `<!` or `<?` before
+ * no name (`</3`, `Wow<!`) unless a `>` closes it before the next `<`. A `>` or
+ * `<` inside a quoted attribute value does not end or restart the tag. A value
+ * closes only at the quote form that opened it, so an encoded quote stand-in
+ * and a literal quote never pair. A value that holds a `>` is kept only when
+ * the rest of the tag is well formed; otherwise the tag ends at that `>`. A tag
+ * with no closing `>` is removed up to the next `<` that is outside quotes, or
+ * to the end. A `<` left behind by a removed tag joins the text after it, so it
+ * is looked at again. Block tags (p, div, br) leave a space.
  */
 export function stripMarkup(text: string): string {
   const kept: string[] = [];
