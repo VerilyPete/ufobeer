@@ -98,6 +98,9 @@ const adversarialInputs: ReadonlyArray<{ readonly name: string; readonly text: s
   { name: "'=' run then a letter", text: `a${'='.repeat(ADVERSARIAL_LENGTH)}a` },
   { name: "'%2B' repeated", text: '%2B'.repeat(ADVERSARIAL_LENGTH / 3) },
   { name: "'aB/' repeated", text: 'aB/'.repeat(ADVERSARIAL_LENGTH / 3) },
+  { name: "'1:' repeated", text: '1:'.repeat(ADVERSARIAL_LENGTH / 2) },
+  { name: "'1::' repeated", text: '1::'.repeat(ADVERSARIAL_LENGTH / 3) },
+  { name: "'1:1:1:1:1:1:1:1 ' repeated", text: '1:1:1:1:1:1:1:1 '.repeat(ADVERSARIAL_LENGTH / 16) },
 ];
 
 function timeRedaction(text: string): number {

@@ -43,6 +43,21 @@ function looksLikeToken(run: string): boolean {
   return run.includes('/') && caseChanges(run) >= MIN_CASE_CHANGES_IN_SLASHED_TOKEN;
 }
 
+const IPV6_GROUP_COUNT = 8;
+
+function ipv6Groups(part: string): ReadonlyArray<string> {
+  return part === '' ? [] : part.split(':');
+}
+
+function isIpv6Address(candidate: string): boolean {
+  const halves = candidate.split('::');
+  if (halves.length > 2) return false;
+  const groups = halves.flatMap(ipv6Groups);
+  if (!groups.every((group) => /^[0-9a-f]{1,4}$/i.test(group))) return false;
+  if (halves.length === 1) return groups.length === IPV6_GROUP_COUNT;
+  return groups.length >= 1 && groups.length < IPV6_GROUP_COUNT;
+}
+
 const REDACTION_RULES: ReadonlyArray<RedactionRule> = [
   // `Authorization: <value>` / `X-Api-Key: <value>` / `X-Admin-Secret: <value>` header lines
   // — consume the rest of the line, since a header value like `Bearer <token>` is more
@@ -67,8 +82,8 @@ const REDACTION_RULES: ReadonlyArray<RedactionRule> = [
     replace: () => '[redacted-ip]',
   },
   {
-    pattern: /(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])/gi,
-    replace: (match) => (match.includes('::') || /[a-f]/i.test(match) ? '[redacted-ip]' : match),
+    pattern: /(?<![\w:])(?:[0-9a-f]{0,4}:){2,8}[0-9a-f]{0,4}(?![\w:])/gi,
+    replace: (match) => (isIpv6Address(match) ? '[redacted-ip]' : match),
   },
   // Long alphanumeric runs that mix letters and digits — tokens, API keys,
   // hashes, JWT segments — without flagging ordinary long English words
