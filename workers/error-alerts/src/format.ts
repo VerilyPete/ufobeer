@@ -57,10 +57,14 @@ function untrustedLine(text: string, limit: number): string {
   return truncate(redact(text.replace(/[\u0000-\u001f\u007f]+/g, ' ')), limit);
 }
 
+function redactStrings(_key: string, value: unknown): unknown {
+  return typeof value === 'string' ? redact(value) : value;
+}
+
 function safeStringify(value: unknown): string {
   if (typeof value === 'string') return value;
   try {
-    return JSON.stringify(value);
+    return JSON.stringify(value, redactStrings);
   } catch {
     return '[unserializable]';
   }
