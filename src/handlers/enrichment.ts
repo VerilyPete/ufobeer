@@ -44,7 +44,7 @@ export type QueuePendingResult = {
  */
 async function markBlocklistedSkipped(
   env: Env,
-  beers: ReadonlyArray<{ id: string; brew_name: string; brewer: string; enrichment_status?: string }>
+  beers: ReadonlyArray<{ id: string; brew_name: string; brewer: string | null; enrichment_status?: string }>
 ): Promise<number> {
   if (beers.length === 0) return 0;
   const results = await env.DB.batch(beers.map(beer =>
@@ -92,7 +92,7 @@ export async function selectAndQueuePendingEnrichment(
 
   const beersToEnrich = await env.DB.prepare(query)
     .bind(options.limit)
-    .all<{ id: string; brew_name: string; brewer: string; description_hash: string | null; enrichment_status?: string }>();
+    .all<{ id: string; brew_name: string; brewer: string | null; description_hash: string | null; enrichment_status?: string }>();
 
   if (!beersToEnrich.results || beersToEnrich.results.length === 0) {
     return { beersQueued: 0, blocklistedMarked: 0, noEligibleBeers: true };
@@ -135,7 +135,7 @@ export async function selectAndQueuePendingEnrichment(
       body: {
         beerId: beer.id,
         beerName: beer.brew_name,
-        brewer: beer.brewer,
+        brewer: beer.brewer ?? '',
         // Stamps the message with the row's current description_hash for
         // stale-result binding parity with cleanup.ts (Cloudflare security
         // review Phase 1, item 2a/5). EnrichmentMessage.descriptionHash is

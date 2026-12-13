@@ -123,7 +123,10 @@ message body with `EnrichmentMessageSchema` or `CleanupMessageSchema`
 (`src/queue/validate.ts`). A body that does not parse is logged as
 `queue.invalid_message` (console.error, so the error-alerts tail worker sees it)
 and acked on its own; the rest of the batch goes to the consumer. An enrichment
-body without `descriptionHash` is passed on with `null`.
+body without `descriptionHash` is passed on with `null`, and a `null` brewer
+(a beer with no brewer) is passed on as `''`; a missing or non-string brewer is
+invalid. The sweep and the admin trigger already send `''`. DLQ replay uses the
+same schema, so a parked message with a `null` brewer replays too.
 
 ### Enrichment Consumer (src/queue/enrichment.ts)
 
