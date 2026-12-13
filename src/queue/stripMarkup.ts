@@ -7,6 +7,9 @@
 const MARKUP_START = /[a-z!/?]/i;
 const WORD_CHARACTER = /\w/;
 const WHITESPACE = /\s/;
+const ATTRIBUTE_NAME_START = /[a-z_:]/i;
+const ATTRIBUTE_NAME_CHARACTER = /[\w:.-]/;
+const UNQUOTED_VALUE_CHARACTER = /[^\s"'<>=`]/;
 const BLOCK_TAGS: ReadonlySet<string> = new Set(['p', 'div', 'br']);
 
 function startsMarkup(text: string, index: number): boolean {
@@ -25,15 +28,59 @@ function endOfComment(text: string, from: number): number {
   return close === -1 ? text.length : close + 3;
 }
 
+function isQuote(character: string): boolean {
+  return character === '"' || character === "'";
+}
+
+function skipWhile(text: string, from: number, matches: (character: string) => boolean): number {
+  let index = from;
+  while (index < text.length && matches(text.charAt(index))) index += 1;
+  return index;
+}
+
+function endOfAttributeValue(text: string, from: number): number | undefined {
+  const character = text.charAt(from);
+  if (isQuote(character)) {
+    const close = text.indexOf(character, from + 1);
+    return close === -1 ? undefined : close + 1;
+  }
+  const end = skipWhile(text, from, (next) => UNQUOTED_VALUE_CHARACTER.test(next));
+  return end === from ? undefined : end;
+}
+
+function endOfAttribute(text: string, from: number): number | undefined {
+  if (!ATTRIBUTE_NAME_START.test(text.charAt(from))) return undefined;
+  const afterName = skipWhile(text, from + 1, (next) => ATTRIBUTE_NAME_CHARACTER.test(next));
+  const equals = skipWhile(text, afterName, (next) => WHITESPACE.test(next));
+  if (text.charAt(equals) !== '=') return undefined;
+  return endOfAttributeValue(text, skipWhile(text, equals + 1, (next) => WHITESPACE.test(next)));
+}
+
+function endOfWellFormedTag(text: string, from: number): number | undefined {
+  let index = from;
+  while (index < text.length) {
+    const next = skipWhile(text, index, (character) => WHITESPACE.test(character));
+    if (text.charAt(next) === '>') return next + 1;
+    if (text.startsWith('/>', next)) return next + 2;
+    if (next === index) return undefined;
+    const afterAttribute = endOfAttribute(text, next);
+    if (afterAttribute === undefined) return undefined;
+    index = afterAttribute;
+  }
+  return undefined;
+}
+
 function endOfTag(text: string, from: number): number {
   let afterEquals = false;
   for (let index = from; index < text.length; index += 1) {
     const character = text.charAt(index);
     if (character === '>') return index + 1;
     if (character === '<') return index;
-    if ((character === '"' || character === "'") && afterEquals) {
+    if (isQuote(character) && afterEquals) {
       const close = text.indexOf(character, index + 1);
       if (close !== -1) {
+        const greater = text.slice(index + 1, close).indexOf('>');
+        if (greater !== -1) return endOfWellFormedTag(text, close + 1) ?? index + greater + 2;
         index = close;
         afterEquals = false;
         continue;
